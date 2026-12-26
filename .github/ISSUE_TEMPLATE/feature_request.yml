@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest a new feature, cooler model, or improvement for SharkBox RS.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What problem does this solve, or what workflow would it improve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would like this feature to work.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context / Protocol Info
+      description: Optional hardware details, screenshots, or USB/BLE traces if requesting new device support.

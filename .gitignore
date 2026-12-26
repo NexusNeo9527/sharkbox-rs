@@ -1,0 +1,8 @@
+/target
+dist-release/
+*.log
+*.tmp
+node_modules/
+dist/
+.DS_Store
+Thumbs.db

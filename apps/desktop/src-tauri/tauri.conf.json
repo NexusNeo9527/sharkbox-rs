@@ -1,0 +1,54 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SharkBox RS",
+  "version": "0.2.0",
+  "identifier": "com.sharkbox.rs",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "SharkBox RS",
+        "width": 1200,
+        "height": 780,
+        "minWidth": 980,
+        "minHeight": 640,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["msi", "nsis"],
+    "publisher": "SharkBox RS Contributors",
+    "copyright": "MIT License",
+    "category": "Utility",
+    "shortDescription": "Lightweight native Rust control center for Black Shark BRB02/BRB03 coolers",
+    "longDescription": "Open-source 64-bit Rust + Tauri v2 control center for Black Shark BRB02 Cooler Pro and BRB03 Cooler with USB HID & BLE GATT transport, fan curves, priority rules, RGB lighting, and custom LCD layouts.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "wix": {
+        "language": "en-US"
+      },
+      "nsis": {
+        "displayLanguageSelector": true,
+        "languages": ["SimpChinese", "English"],
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

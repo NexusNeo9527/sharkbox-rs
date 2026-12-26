@@ -1,0 +1,20 @@
+[package]
+name = "bs-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bs-protocol = { path = "../bs-protocol" }
+bs-transport = { path = "../bs-transport" }
+bs-telemetry = { path = "../bs-telemetry" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+globset.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+windows.workspace = true

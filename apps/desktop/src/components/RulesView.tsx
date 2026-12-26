@@ -1,0 +1,1635 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  Download,
+  FolderPlus,
+  Pencil,
+  Play,
+  Plus,
+  Search,
+  Share2,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import type {
+  AppConfig,
+  CoolingAction,
+  EngineStatus,
+  MatchScope,
+  PowerCondition,
+  PriorityRule,
+  RgbEffectConfig,
+  RuleCombineMode,
+  RuleEvaluationResult,
+  RunningProcess,
+  SimulationInput,
+} from "../lib/types";
+import { api } from "../lib/api";
+import {
+  formatCoolingAction,
+  formatRgbAction,
+  formatRuleTraceStatus,
+  RGB_MODES,
+  t,
+} from "../lib/i18n";
+import { SelectField, Switch } from "./ui";
+
+const RGB_COLOR_PRESETS = ["#10D998", "#0EA5E9", "#8B5CF6", "#E5484D", "#E5A00D", "#F4F4F5"];
+
+function hexToRgb(hex: string): [number, number, number] {
+  const c = hex.replace("#", "");
+  return [
+    parseInt(c.slice(0, 2), 16) || 0,
+    parseInt(c.slice(2, 4), 16) || 0,
+    parseInt(c.slice(4, 6), 16) || 0,
+  ];
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`.toUpperCase();
+}
+
+function defaultRgbEffect(): RgbEffectConfig {
+  return {
+    mode: 1,
+    sub_mode: 1,
+    param: 2750,
+    brightness: 80,
+    speed: 20,
+    r: 0x10,
+    g: 0xd9,
+    b: 0x98,
+  };
+}
+
+function RgbBadge({
+  sw,
+  eff,
+  lang,
+}: {
+  sw: boolean | null | undefined;
+  eff: RgbEffectConfig | null | undefined;
+  lang: string;
+}) {
+  const info = formatRgbAction(sw, eff, lang);
+  if (!info) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-1 text-[10.5px] px-1.5 h-5 rounded w-fit"
+      style={{
+        backgroundColor: "var(--sb-panel-2)",
+        color: sw === false ? "var(--sb-muted)" : "var(--sb-text-2)",
+        border: "1px solid var(--sb-border)",
+      }}
+    >
+      {info.hex && (
+        <span
+          className="w-2 h-2 rounded-full shrink-0"
+          style={{ backgroundColor: info.hex }}
+        />
+      )}
+      <span className="truncate">{info.label}</span>
+    </span>
+  );
+}
+
+interface Props {
+  config: AppConfig;
+  status: EngineStatus;
+  onSaveConfig: (cfg: AppConfig) => Promise<void>;
+}
+
+type DiagTab = "live" | "history" | "simulate";
+
+function makeEmptyRule(priority = 600): PriorityRule {
+  return {
+    id: `rule-${Date.now()}`,
+    name: "新建场景规则",
+    enabled: true,
+    priority,
+    combine_mode: "Exclusive",
+    matchers: {
+      process_names: [],
+      path_globs: [],
+      window_title_contains: [],
+      scope: "Running",
+      power: "Any",
+      time_window: null,
+      min_temp_c: null,
+    },
+    action: {
+      cooling: { kind: "Gear", value: 3 },
+      max_rpm_cap: null,
+      rgb_switch: null,
+      rgb_effect: null,
+      lcd_switch: null,
+    },
+    enter_delay_secs: 2,
+    exit_hold_secs: 20,
+  };
+}
+
+function StatusPill({ status, timer, lang }: { status: string; timer: number | null; lang: string }) {
+  let label = t(lang, "未命中", "Idle");
+  let bg = "var(--sb-panel-2)";
+  let color = "var(--sb-muted)";
+  let border = "var(--sb-border)";
+
+  if (status === "Active") {
+    label = t(lang, "生效中", "Active");
+    bg = "var(--sb-accent-soft)";
+    color = "var(--sb-accent)";
+    border = "var(--sb-accent-border)";
+  } else if (status === "PendingEnter") {
+    label = t(lang, "防抖中", "Pending");
+    bg = "var(--sb-warn-soft)";
+    color = "var(--sb-warn)";
+    border = "var(--sb-warn-border)";
+  } else if (status === "CoolingDown") {
+    label = t(lang, "余热保持", "Cooldown");
+    bg = "var(--sb-panel-2)";
+    color = "var(--sb-text-2)";
+    border = "var(--sb-border-strong)";
+  } else if (status === "Disabled") {
+    label = t(lang, "已禁用", "Disabled");
+  }
+
+  return (
+    <span
+      className="inline-flex items-center h-5 px-1.5 rounded text-[10px] font-medium sb-mono"
+      style={{ backgroundColor: bg, color, border: `1px solid ${border}` }}
+    >
+      {label}
+      {timer != null ? ` ${timer}s` : ""}
+    </span>
+  );
+}
+
+export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => {
+  const lang = config.general.language;
+  const [editing, setEditing] = useState<PriorityRule | null>(null);
+  const [procModalOpen, setProcModalOpen] = useState(false);
+  const [procs, setProcs] = useState<RunningProcess[]>([]);
+  const [procQuery, setProcQuery] = useState("");
+  const [gameModalOpen, setGameModalOpen] = useState(false);
+  const [gameDirs, setGameDirs] = useState<string[]>([]);
+  const [diagTab, setDiagTab] = useState<DiagTab>("live");
+  const [shareRule, setShareRule] = useState<PriorityRule | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importJsonText, setImportJsonText] = useState("");
+  const [importErr, setImportErr] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const [sim, setSim] = useState<SimulationInput>({
+    process_names: ["Cyberpunk2077.exe"],
+    exe_paths: ["D:\\Steam\\steamapps\\common\\Cyberpunk 2077\\Cyberpunk2077.exe"],
+    window_title: "Cyberpunk 2077",
+    is_fullscreen: true,
+    on_ac: true,
+    cpu_temp_c: 72,
+    gpu_temp_c: 74,
+    hour: 15,
+    minute: 0,
+  });
+  const [simProcText, setSimProcText] = useState("Cyberpunk2077.exe");
+  const [simPathText, setSimPathText] = useState(
+    "D:\\Steam\\steamapps\\common\\Cyberpunk 2077\\Cyberpunk2077.exe",
+  );
+  const [simResult, setSimResult] = useState<RuleEvaluationResult | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setEditing(null);
+        setProcModalOpen(false);
+        setGameModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const sortedRules = useMemo(
+    () => [...config.rules].sort((a, b) => b.priority - a.priority),
+    [config.rules],
+  );
+
+  const traceMap = useMemo(() => {
+    const m = new Map<
+      string,
+      NonNullable<typeof status.evaluation>["traces"][number]
+    >();
+    status.evaluation?.traces.forEach((tr) => m.set(tr.rule_id, tr));
+    return m;
+  }, [status.evaluation]);
+
+  const saveRules = async (rules: PriorityRule[]) => {
+    await onSaveConfig({ ...config, rules });
+  };
+
+  const handleToggle = async (ruleId: string) => {
+    await saveRules(
+      config.rules.map((r) => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r)),
+    );
+  };
+
+  const handleDelete = async (ruleId: string) => {
+    await saveRules(config.rules.filter((r) => r.id !== ruleId));
+  };
+
+  const handleNudge = async (ruleId: string, delta: number) => {
+    await saveRules(
+      config.rules.map((r) =>
+        r.id === ruleId ? { ...r, priority: Math.max(1, r.priority + delta) } : r,
+      ),
+    );
+  };
+
+  const handleSaveEditing = async () => {
+    if (!editing) return;
+    const exists = config.rules.some((r) => r.id === editing.id);
+    const next = exists
+      ? config.rules.map((r) => (r.id === editing.id ? editing : r))
+      : [...config.rules, editing];
+    await saveRules(next);
+    setEditing(null);
+  };
+
+  const openProcPicker = async () => {
+    setProcModalOpen(true);
+    const list = await api.listProcesses();
+    setProcs(list);
+  };
+
+  const openGameImport = async () => {
+    setGameModalOpen(true);
+    const dirs = await api.getGameDirs();
+    setGameDirs(dirs);
+  };
+
+  const runSimulation = async () => {
+    const payload: SimulationInput = {
+      ...sim,
+      process_names: simProcText
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      exe_paths: simPathText
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
+    const res = await api.simulateRules(payload);
+    setSimResult(res);
+  };
+
+  const filteredProcs = useMemo(() => {
+    const q = procQuery.trim().toLowerCase();
+    const unique = new Map<string, RunningProcess>();
+    for (const p of procs) {
+      if (!p.name) continue;
+      const key = p.name.toLowerCase();
+      if (!unique.has(key) || p.is_foreground) unique.set(key, p);
+    }
+    return [...unique.values()].filter(
+      (p) =>
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.exe_path.toLowerCase().includes(q) ||
+        p.window_title.toLowerCase().includes(q),
+    );
+  }, [procs, procQuery]);
+
+  return (
+    <div className="space-y-4">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[12px] sb-text-2">
+          {t(
+            lang,
+            "按优先级从高到低仲裁，支持独占覆盖、叠加转速上限、进出防抖与余热保持。",
+            "Higher priority wins. Supports exclusive overrides, overlay RPM caps, delays, and cooldown hold.",
+          )}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button onClick={openProcPicker} className="sb-btn-secondary">
+            <Search className="w-3.5 h-3.5" />
+            {t(lang, "抓取运行程序", "Pick Process")}
+          </button>
+          <button onClick={openGameImport} className="sb-btn-secondary">
+            <FolderPlus className="w-3.5 h-3.5" />
+            {t(lang, "导入游戏库", "Import Games")}
+          </button>
+          <button
+            onClick={() => {
+              setImportJsonText("");
+              setImportErr(null);
+              setImportModalOpen(true);
+            }}
+            className="sb-btn-secondary"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            {t(lang, "导入规则", "Import Rule")}
+          </button>
+          <button onClick={() => setEditing(makeEmptyRule(600))} className="sb-btn-primary">
+            <Plus className="w-3.5 h-3.5" />
+            {t(lang, "新建规则", "New Rule")}
+          </button>
+        </div>
+      </div>
+
+      {/* Priority Rule Table */}
+      <section className="sb-surface overflow-hidden">
+        <div
+          className="px-4 h-9 grid grid-cols-[68px_1fr_170px_132px] gap-3 items-center text-[11px] font-medium sb-muted"
+          style={{
+            backgroundColor: "var(--sb-panel-2)",
+            borderBottom: "1px solid var(--sb-border)",
+          }}
+        >
+          <span>{t(lang, "优先级", "Priority")}</span>
+          <span>{t(lang, "规则与匹配条件", "Rule & Matchers")}</span>
+          <span className="hidden md:block">{t(lang, "目标动作", "Action")}</span>
+          <span className="text-right">{t(lang, "操作", "Controls")}</span>
+        </div>
+
+        {sortedRules.length === 0 ? (
+          <div className="px-6 py-10 text-center space-y-2">
+            <p className="text-[13px] font-medium">
+              {t(lang, "尚未配置程序规则", "No process rules configured")}
+            </p>
+            <p className="text-[12px] sb-muted">
+              {t(
+                lang,
+                "点击「新建规则」或「抓取运行程序」为特定应用或游戏绑定散热档位。",
+                "Create a rule or pick a running app to bind automatic fan profiles.",
+              )}
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--sb-border)]">
+            {sortedRules.map((rule) => {
+              const tr = traceMap.get(rule.id);
+              const isWinner = tr?.selected_as_winner ?? false;
+              const isOverlay = tr?.applied_as_overlay ?? false;
+              return (
+                <div
+                  key={rule.id}
+                  className="px-4 py-3 grid grid-cols-1 md:grid-cols-[68px_1fr_170px_132px] gap-3 items-center transition-colors"
+                  style={{
+                    backgroundColor: isWinner
+                      ? "var(--sb-accent-soft)"
+                      : isOverlay
+                        ? "var(--sb-warn-soft)"
+                        : "transparent",
+                  }}
+                >
+                  {/* Priority column */}
+                  <div className="flex md:flex-col items-center md:items-start gap-1">
+                    <div className="inline-flex items-center gap-1">
+                      <span className="sb-mono text-[12px] font-semibold">
+                        P{rule.priority}
+                      </span>
+                      <div className="flex flex-col leading-none">
+                        <button
+                          onClick={() => handleNudge(rule.id, 50)}
+                          className="sb-muted hover:opacity-100 opacity-70 cursor-pointer"
+                          title="+50"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                        </button>
+                        <button
+                          onClick={() => handleNudge(rule.id, -50)}
+                          className="sb-muted hover:opacity-100 opacity-70 cursor-pointer"
+                          title="-50"
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Rule info + matchers */}
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isWinner && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: "var(--sb-accent)" }}
+                        />
+                      )}
+                      <span
+                        className="text-[13px] font-medium truncate"
+                        style={{ opacity: rule.enabled ? 1 : 0.55 }}
+                      >
+                        {rule.name}
+                      </span>
+                      <StatusPill
+                        status={tr?.status ?? (rule.enabled ? "NotMatched" : "Disabled")}
+                        timer={tr?.remaining_timer_secs ?? null}
+                        lang={lang}
+                      />
+                      <span
+                        className="text-[10px] px-1.5 h-5 inline-flex items-center rounded"
+                        style={{
+                          backgroundColor: "var(--sb-panel-2)",
+                          color:
+                            rule.combine_mode === "OverlayConstraint"
+                              ? "var(--sb-warn)"
+                              : "var(--sb-muted)",
+                          border: "1px solid var(--sb-border)",
+                        }}
+                      >
+                        {rule.combine_mode === "OverlayConstraint"
+                          ? t(lang, "叠加限速", "Overlay Cap")
+                          : t(lang, "独占", "Exclusive")}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      {rule.matchers.process_names.map((p) => (
+                        <span
+                          key={p}
+                          className="sb-mono px-1.5 py-0.5 rounded sb-text-2"
+                          style={{
+                            backgroundColor: "var(--sb-panel-2)",
+                            border: "1px solid var(--sb-border)",
+                          }}
+                        >
+                          {p}
+                        </span>
+                      ))}
+                      {rule.matchers.path_globs.map((g) => (
+                        <span
+                          key={g}
+                          className="sb-mono px-1.5 py-0.5 rounded sb-text-2 truncate max-w-[260px]"
+                          style={{
+                            backgroundColor: "var(--sb-panel-2)",
+                            border: "1px solid var(--sb-border)",
+                          }}
+                        >
+                          {g}
+                        </span>
+                      ))}
+                      {rule.matchers.scope === "Fullscreen" && (
+                        <span className="px-1.5 py-0.5 rounded sb-muted">
+                          {t(lang, "全屏独占", "Fullscreen")}
+                        </span>
+                      )}
+                      {rule.matchers.scope === "Foreground" && (
+                        <span className="px-1.5 py-0.5 rounded sb-muted">
+                          {t(lang, "仅前台", "Foreground")}
+                        </span>
+                      )}
+                      {rule.matchers.power === "AcOnly" && (
+                        <span className="px-1.5 py-0.5 rounded sb-muted">
+                          {t(lang, "仅插电", "AC Only")}
+                        </span>
+                      )}
+                      {rule.matchers.power === "BatteryOnly" && (
+                        <span className="px-1.5 py-0.5 rounded sb-muted">
+                          {t(lang, "仅电池", "Battery Only")}
+                        </span>
+                      )}
+                      {rule.matchers.time_window && (
+                        <span className="sb-mono px-1.5 py-0.5 rounded sb-muted">
+                          {String(rule.matchers.time_window.start_hour).padStart(2, "0")}:
+                          {String(rule.matchers.time_window.start_minute).padStart(2, "0")}–
+                          {String(rule.matchers.time_window.end_hour).padStart(2, "0")}:
+                          {String(rule.matchers.time_window.end_minute).padStart(2, "0")}
+                        </span>
+                      )}
+                      <span className="sb-mono px-1.5 py-0.5 rounded sb-muted">
+                        +{rule.enter_delay_secs}s / {rule.exit_hold_secs}s
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Action column */}
+                  <div className="sb-mono text-[12px] flex flex-col gap-1">
+                    <span style={{ color: "var(--sb-text)" }}>
+                      {formatCoolingAction(rule.action.cooling, lang, config.curves)}
+                    </span>
+                    {rule.action.max_rpm_cap != null && (
+                      <span className="text-[11px]" style={{ color: "var(--sb-warn)" }}>
+                        ≤ {rule.action.max_rpm_cap} RPM
+                      </span>
+                    )}
+                    <RgbBadge
+                      sw={rule.action.rgb_switch}
+                      eff={rule.action.rgb_effect}
+                      lang={lang}
+                    />
+                  </div>
+
+                  {/* Controls */}
+                  <div className="flex items-center justify-end gap-1.5">
+                    <div className="mr-1 flex items-center">
+                      <Switch
+                        checked={rule.enabled}
+                        onChange={() => handleToggle(rule.id)}
+                        label={t(lang, "切换规则启用状态", "Toggle rule")}
+                      />
+                    </div>
+                    <button
+                      onClick={() => setShareRule(rule)}
+                      className="w-7 h-7 rounded-md inline-flex items-center justify-center sb-text-2 cursor-pointer hover:bg-[var(--sb-panel-2)]"
+                      title={t(lang, "分享/导出规则 JSON", "Share Rule JSON")}
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => setEditing(JSON.parse(JSON.stringify(rule)))}
+                      className="w-7 h-7 rounded-md inline-flex items-center justify-center sb-text-2 cursor-pointer hover:bg-[var(--sb-panel-2)]"
+                      title={t(lang, "编辑", "Edit")}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => handleDelete(rule.id)}
+                      className="w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer hover:bg-[var(--sb-danger-soft)]"
+                      style={{ color: "var(--sb-danger)" }}
+                      title={t(lang, "删除", "Delete")}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Diagnostics & Dry-Run Tabbed Panel */}
+      <section className="sb-surface overflow-hidden">
+        <div
+          className="px-4 h-10 flex items-center justify-between gap-4"
+          style={{ borderBottom: "1px solid var(--sb-border)" }}
+        >
+          <div className="flex items-center gap-1">
+            {(
+              [
+                ["live", t(lang, "实时仲裁", "Live Arbitration")],
+                ["history", t(lang, "切换记录", "History")],
+                ["simulate", t(lang, "模拟测试", "Dry-Run")],
+              ] as const
+            ).map(([id, label]) => {
+              const active = diagTab === id;
+              return (
+                <button
+                  key={id}
+                  onClick={() => setDiagTab(id)}
+                  className="h-7 px-3 rounded text-[12px] font-medium transition-colors cursor-pointer"
+                  style={
+                    active
+                      ? {
+                          backgroundColor: "var(--sb-panel-2)",
+                          color: "var(--sb-text)",
+                          border: "1px solid var(--sb-border-strong)",
+                        }
+                      : {
+                          backgroundColor: "transparent",
+                          color: "var(--sb-muted)",
+                          border: "1px solid transparent",
+                        }
+                  }
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <span className="sb-mono text-[11px] sb-text-2">
+            {t(lang, "目标", "Target")}{" "}
+            {status.target_rpm != null ? `${status.target_rpm} RPM` : "--"}
+          </span>
+        </div>
+
+        <div className="p-4">
+          {diagTab === "live" ? (
+            <div className="space-y-3">
+              <div className="sb-inset p-3 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <span className="font-medium">
+                  {status.evaluation?.summary ?? "--"}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <RgbBadge
+                    sw={status.evaluation?.resolved_action.rgb_switch}
+                    eff={status.evaluation?.resolved_action.rgb_effect}
+                    lang={lang}
+                  />
+                  <span className="sb-mono sb-text-2">
+                    {formatCoolingAction(
+                      status.evaluation?.resolved_action.cooling,
+                      lang,
+                      config.curves,
+                    )}
+                    {status.evaluation?.resolved_action.max_rpm_cap != null
+                      ? ` · ≤ ${status.evaluation.resolved_action.max_rpm_cap} RPM`
+                      : ""}
+                  </span>
+                </div>
+              </div>
+              <div className="divide-y divide-[var(--sb-border)] max-h-52 overflow-y-auto">
+                {status.evaluation?.traces.map((tr) => (
+                  <div
+                    key={tr.rule_id}
+                    className="py-2 flex items-center justify-between gap-3 text-[12px]"
+                  >
+                    <div className="min-w-0 truncate">
+                      <span className="sb-mono sb-muted mr-2">P{tr.priority}</span>
+                      <span className="font-medium mr-2">{tr.rule_name}</span>
+                      <span className="sb-muted">{tr.detail}</span>
+                    </div>
+                    <span
+                      className="text-[11px] font-medium shrink-0"
+                      style={{
+                        color: tr.selected_as_winner
+                          ? "var(--sb-accent)"
+                          : tr.applied_as_overlay
+                            ? "var(--sb-warn)"
+                            : "var(--sb-muted)",
+                      }}
+                    >
+                      {formatRuleTraceStatus(tr, lang)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : diagTab === "history" ? (
+            <div className="divide-y divide-[var(--sb-border)] max-h-52 overflow-y-auto text-[12px]">
+              {status.history.length === 0 ? (
+                <div className="py-6 text-center sb-muted">
+                  {t(lang, "暂无状态切换记录", "No rule transitions recorded yet")}
+                </div>
+              ) : (
+                status.history.slice(0, 20).map((h, i) => (
+                  <div
+                    key={i}
+                    className="py-2 flex items-center justify-between gap-3"
+                  >
+                    <span className="truncate">{h.reason}</span>
+                    <span className="sb-mono text-[11px] sb-muted shrink-0">
+                      {new Date(h.timestamp_ms).toLocaleTimeString()}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12px]">
+                <label className="space-y-1">
+                  <span className="text-[11px] sb-text-2 block">
+                    {t(lang, "模拟进程名", "Processes")}
+                  </span>
+                  <input
+                    value={simProcText}
+                    onChange={(e) => setSimProcText(e.target.value)}
+                    className="sb-input sb-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] sb-text-2 block">
+                    {t(lang, "模拟文件路径", "Executable Path")}
+                  </span>
+                  <input
+                    value={simPathText}
+                    onChange={(e) => setSimPathText(e.target.value)}
+                    className="sb-input sb-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] sb-text-2 block">
+                    {t(lang, "小时 (0–23)", "Hour (0–23)")}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={sim.hour}
+                    onChange={(e) => setSim({ ...sim, hour: Number(e.target.value) })}
+                    className="sb-input sb-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] sb-text-2 block">
+                    {t(lang, "模拟温度 (°C)", "Temp (°C)")}
+                  </span>
+                  <input
+                    type="number"
+                    min={20}
+                    max={105}
+                    value={sim.gpu_temp_c ?? 70}
+                    onChange={(e) =>
+                      setSim({
+                        ...sim,
+                        cpu_temp_c: Number(e.target.value),
+                        gpu_temp_c: Number(e.target.value),
+                      })
+                    }
+                    className="sb-input sb-mono"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-5 text-[12px] sb-text-2">
+                  <div className="inline-flex items-center gap-2">
+                    <Switch
+                      checked={sim.is_fullscreen}
+                      onChange={(checked) => setSim({ ...sim, is_fullscreen: checked })}
+                      label={t(lang, "全屏状态", "Fullscreen")}
+                    />
+                    <span>{t(lang, "全屏状态", "Fullscreen")}</span>
+                  </div>
+                  <div className="inline-flex items-center gap-2">
+                    <Switch
+                      checked={sim.on_ac}
+                      onChange={(checked) => setSim({ ...sim, on_ac: checked })}
+                      label={t(lang, "插电 (AC)", "AC Power")}
+                    />
+                    <span>{t(lang, "插电 (AC)", "AC Power")}</span>
+                  </div>
+                </div>
+                <button onClick={runSimulation} className="sb-btn-primary">
+                  <Play className="w-3.5 h-3.5" />
+                  {t(lang, "运行模拟", "Run Dry-Run")}
+                </button>
+              </div>
+
+              {simResult && (
+                <div
+                  className="rounded-md p-3 space-y-2 text-[12px]"
+                  style={{
+                    backgroundColor: "var(--sb-panel-2)",
+                    border: "1px solid var(--sb-border-strong)",
+                  }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium" style={{ color: "var(--sb-accent)" }}>
+                      {simResult.summary}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <RgbBadge
+                        sw={simResult.resolved_action.rgb_switch}
+                        eff={simResult.resolved_action.rgb_effect}
+                        lang={lang}
+                      />
+                      <span className="sb-mono">
+                        {formatCoolingAction(
+                          simResult.resolved_action.cooling,
+                          lang,
+                          config.curves,
+                        )}
+                        {simResult.resolved_action.max_rpm_cap != null
+                          ? ` · ≤ ${simResult.resolved_action.max_rpm_cap} RPM`
+                          : ""}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="divide-y divide-[var(--sb-border)]">
+                    {simResult.traces.map((tr) => (
+                      <div key={tr.rule_id} className="py-1.5 flex justify-between gap-2 text-[11px]">
+                        <span className="truncate">
+                          <span className="sb-mono sb-muted mr-1.5">P{tr.priority}</span>
+                          <span className="font-medium mr-1.5">{tr.rule_name}</span>
+                          <span className="sb-muted">{tr.detail}</span>
+                        </span>
+                        <span
+                          className="font-medium shrink-0"
+                          style={{
+                            color: tr.selected_as_winner
+                              ? "var(--sb-accent)"
+                              : tr.applied_as_overlay
+                                ? "var(--sb-warn)"
+                                : "var(--sb-muted)",
+                          }}
+                        >
+                          {formatRuleTraceStatus(tr, lang)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Rule Editor Modal */}
+      {editing && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          onClick={() => setEditing(null)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-lg p-5 space-y-4"
+            style={{
+              backgroundColor: "var(--sb-panel)",
+              border: "1px solid var(--sb-border-strong)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold">
+                {t(lang, "编辑优先级规则", "Edit Rule")}
+              </h3>
+              <button
+                onClick={() => setEditing(null)}
+                className="sb-btn-ghost !w-7 !h-7 !p-0"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
+              <label className="sm:col-span-2 space-y-1">
+                <span className="text-[11px] sb-text-2 block">{t(lang, "规则名称", "Name")}</span>
+                <input
+                  value={editing.name}
+                  onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                  className="sb-input"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">{t(lang, "优先级", "Priority")}</span>
+                <input
+                  type="number"
+                  value={editing.priority}
+                  onChange={(e) => setEditing({ ...editing, priority: Number(e.target.value) })}
+                  className="sb-input sb-mono"
+                />
+              </label>
+              <div className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">{t(lang, "合成模式", "Combine Mode")}</span>
+                <SelectField
+                  value={editing.combine_mode}
+                  options={[
+                    { value: "Exclusive", label: t(lang, "独占覆盖", "Exclusive") },
+                    { value: "OverlayConstraint", label: t(lang, "叠加限速约束", "Overlay Cap") },
+                  ]}
+                  onChange={(v) => setEditing({ ...editing, combine_mode: v as RuleCombineMode })}
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">{t(lang, "触发时机", "Scope")}</span>
+                <SelectField
+                  value={editing.matchers.scope}
+                  options={[
+                    { value: "Running", label: t(lang, "进程运行中", "Running") },
+                    { value: "Foreground", label: t(lang, "仅前台窗口", "Foreground Only") },
+                    { value: "Fullscreen", label: t(lang, "全屏独占", "Fullscreen") },
+                  ]}
+                  onChange={(v) =>
+                    setEditing({
+                      ...editing,
+                      matchers: { ...editing.matchers, scope: v as MatchScope },
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">{t(lang, "电源条件", "Power")}</span>
+                <SelectField
+                  value={editing.matchers.power}
+                  options={[
+                    { value: "Any", label: t(lang, "不限", "Any") },
+                    { value: "AcOnly", label: t(lang, "仅插电 (AC)", "AC Only") },
+                    { value: "BatteryOnly", label: t(lang, "仅电池", "Battery Only") },
+                  ]}
+                  onChange={(v) =>
+                    setEditing({
+                      ...editing,
+                      matchers: { ...editing.matchers, power: v as PowerCondition },
+                    })
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px]">
+              <label className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">
+                  {t(lang, "匹配进程名 (逗号分隔)", "Process Names")}
+                </span>
+                <input
+                  value={editing.matchers.process_names.join(", ")}
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      matchers: {
+                        ...editing.matchers,
+                        process_names: e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      },
+                    })
+                  }
+                  placeholder="EldenRing.exe, Cyberpunk2077.exe"
+                  className="sb-input sb-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">
+                  {t(lang, "目录通配符 (逗号分隔)", "Path Globs")}
+                </span>
+                <input
+                  value={editing.matchers.path_globs.join(", ")}
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      matchers: {
+                        ...editing.matchers,
+                        path_globs: e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      },
+                    })
+                  }
+                  placeholder="D:\Steam\steamapps\common\**"
+                  className="sb-input sb-mono"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
+              <div className="sm:col-span-2 space-y-1">
+                <span className="text-[11px] sb-text-2 block">
+                  {t(lang, "散热动作", "Cooling Action")}
+                </span>
+                <SelectField
+                  value={
+                    editing.action.cooling == null
+                      ? "none"
+                      : editing.action.cooling.kind === "Gear"
+                        ? `gear-${editing.action.cooling.value}`
+                        : editing.action.cooling.kind === "Curve"
+                          ? `curve-${editing.action.cooling.value}`
+                          : editing.action.cooling.kind === "FanOff"
+                            ? "off"
+                            : "rpm"
+                  }
+                  options={[
+                    { value: "none", label: t(lang, "继承下级", "Inherit") },
+                    { value: "gear-1", label: "1档 低噪 (1200 RPM)" },
+                    { value: "gear-2", label: "2档 平衡 (2134 RPM)" },
+                    { value: "gear-3", label: "3档 强效 (3067 RPM)" },
+                    { value: "gear-4", label: "4档 超频 (3534 RPM)" },
+                    { value: "rpm", label: t(lang, "自定义 RPM", "Custom RPM") },
+                    { value: "off", label: t(lang, "停转", "Fan Off") },
+                    ...config.curves.map((c) => ({
+                      value: `curve-${c.id}`,
+                      label: t(lang, `曲线: ${c.name}`, `Curve: ${c.name}`),
+                    })),
+                  ]}
+                  onChange={(v) => {
+                    let cooling: CoolingAction | null = null;
+                    if (v.startsWith("gear-"))
+                      cooling = { kind: "Gear", value: Number(v.slice(5)) };
+                    else if (v.startsWith("curve-"))
+                      cooling = { kind: "Curve", value: v.slice(6) };
+                    else if (v === "off") cooling = { kind: "FanOff" };
+                    else if (v === "rpm") cooling = { kind: "FixedRpm", value: 2400 };
+                    setEditing({ ...editing, action: { ...editing.action, cooling } });
+                  }}
+                />
+              </div>
+              <label className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">
+                  {t(lang, "转速上限", "Max RPM Cap")}
+                </span>
+                <input
+                  type="number"
+                  placeholder="—"
+                  value={editing.action.max_rpm_cap ?? ""}
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      action: {
+                        ...editing.action,
+                        max_rpm_cap: e.target.value ? Number(e.target.value) : null,
+                      },
+                    })
+                  }
+                  className="sb-input sb-mono"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
+              <div className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">
+                  {t(lang, "RGB 开关", "RGB Switch")}
+                </span>
+                <SelectField
+                  value={
+                    editing.action.rgb_switch == null
+                      ? "inherit"
+                      : editing.action.rgb_switch
+                        ? "on"
+                        : "off"
+                  }
+                  options={[
+                    { value: "inherit", label: t(lang, "继承", "Inherit") },
+                    { value: "on", label: t(lang, "开启", "On") },
+                    { value: "off", label: t(lang, "关闭", "Off") },
+                  ]}
+                  onChange={(v) =>
+                    setEditing({
+                      ...editing,
+                      action: {
+                        ...editing.action,
+                        rgb_switch: v === "inherit" ? null : v === "on",
+                      },
+                    })
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">
+                  {t(lang, "LCD 屏幕", "LCD Switch")}
+                </span>
+                <SelectField
+                  value={
+                    editing.action.lcd_switch == null
+                      ? "inherit"
+                      : editing.action.lcd_switch
+                        ? "on"
+                        : "off"
+                  }
+                  options={[
+                    { value: "inherit", label: t(lang, "继承", "Inherit") },
+                    { value: "on", label: t(lang, "开启", "On") },
+                    { value: "off", label: t(lang, "关闭", "Off") },
+                  ]}
+                  onChange={(v) =>
+                    setEditing({
+                      ...editing,
+                      action: {
+                        ...editing.action,
+                        lcd_switch: v === "inherit" ? null : v === "on",
+                      },
+                    })
+                  }
+                />
+              </div>
+              <div className="col-span-2 space-y-1">
+                <span className="text-[11px] sb-text-2 block">
+                  {t(lang, "RGB 灯效联动", "RGB Effect Trigger")}
+                </span>
+                <SelectField
+                  value={editing.action.rgb_effect ? "custom" : "inherit"}
+                  options={[
+                    { value: "inherit", label: t(lang, "不修改灯效（继承）", "Inherit effect") },
+                    { value: "custom", label: t(lang, "联动指定灯效", "Apply custom effect") },
+                  ]}
+                  onChange={(v) => {
+                    if (v === "inherit") {
+                      setEditing({
+                        ...editing,
+                        action: { ...editing.action, rgb_effect: null },
+                      });
+                    } else {
+                      setEditing({
+                        ...editing,
+                        action: {
+                          ...editing.action,
+                          rgb_switch:
+                            editing.action.rgb_switch === false || editing.action.rgb_switch == null
+                              ? true
+                              : editing.action.rgb_switch,
+                          rgb_effect: editing.action.rgb_effect ?? defaultRgbEffect(),
+                        },
+                      });
+                    }
+                  }}
+                />
+              </div>
+            </div>
+
+            {editing.action.rgb_effect && (() => {
+              const eff = editing.action.rgb_effect;
+              const effHex = rgbToHex(eff.r, eff.g, eff.b);
+              const updateEff = (patch: Partial<RgbEffectConfig>) =>
+                setEditing({
+                  ...editing,
+                  action: {
+                    ...editing.action,
+                    rgb_effect: { ...eff, ...patch },
+                  },
+                });
+              return (
+                <div className="sb-inset p-3.5 space-y-3 text-[12px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium sb-text-2">
+                      {t(lang, "规则命中时下发的 RGB 灯效", "Effect applied when rule matches")}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!status.device.connected}
+                      onClick={() => api.setRgbDirect(true, eff).catch(() => {})}
+                      className="sb-btn-secondary !h-6 !px-2.5 text-[11px] disabled:opacity-40"
+                    >
+                      {t(lang, "预览效果", "Test on Device")}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {RGB_MODES.map((m) => {
+                      const active = eff.mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => updateEff({ mode: m.id })}
+                          className="h-7 px-2 rounded text-[11.5px] font-medium transition-colors cursor-pointer"
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: "var(--sb-accent-soft)",
+                                  color: "var(--sb-text)",
+                                  border: "1px solid var(--sb-accent-border)",
+                                }
+                              : {
+                                  backgroundColor: "var(--sb-panel)",
+                                  color: "var(--sb-text-2)",
+                                  border: "1px solid var(--sb-border)",
+                                }
+                          }
+                        >
+                          {lang === "en-US" ? m.en : m.zh}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {RGB_COLOR_PRESETS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => {
+                          const [r, g, b] = hexToRgb(c);
+                          updateEff({ r, g, b });
+                        }}
+                        className="w-6 h-6 rounded cursor-pointer"
+                        style={{
+                          backgroundColor: c,
+                          border:
+                            effHex === c.toUpperCase()
+                              ? "2px solid var(--sb-text)"
+                              : "1px solid var(--sb-border)",
+                        }}
+                        aria-label={`Rule RGB ${c}`}
+                      />
+                    ))}
+                    <label
+                      className="inline-flex items-center gap-1.5 h-6 px-2 rounded cursor-pointer text-[11px] sb-text-2"
+                      style={{
+                        backgroundColor: "var(--sb-panel)",
+                        border: "1px solid var(--sb-border)",
+                      }}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-sm"
+                        style={{ backgroundColor: effHex }}
+                      />
+                      <span className="sb-mono">{effHex}</span>
+                      <input
+                        type="color"
+                        value={effHex}
+                        onChange={(e) => {
+                          const [r, g, b] = hexToRgb(e.target.value);
+                          updateEff({ r, g, b });
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4 text-[11px]">
+                    <div className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="sb-text-2">{t(lang, "亮度", "Brightness")}</span>
+                        <span className="sb-mono">{eff.brightness}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={eff.brightness}
+                        onChange={(e) => updateEff({ brightness: Number(e.target.value) })}
+                        className="w-full"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="sb-text-2">{t(lang, "速度", "Speed")}</span>
+                        <span className="sb-mono">{eff.speed}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={100}
+                        value={eff.speed}
+                        onChange={(e) => updateEff({ speed: Number(e.target.value) })}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {editing.action.cooling?.kind === "FixedRpm" && (
+              <label className="block space-y-1 text-[12px]">
+                <span className="sb-text-2">
+                  {t(lang, "自定义目标转速", "Custom RPM")}:{" "}
+                  <span className="sb-mono">{editing.action.cooling.value} RPM</span>
+                </span>
+                <input
+                  type="range"
+                  min={800}
+                  max={4000}
+                  step={50}
+                  value={editing.action.cooling.value}
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      action: {
+                        ...editing.action,
+                        cooling: { kind: "FixedRpm", value: Number(e.target.value) },
+                      },
+                    })
+                  }
+                  className="w-full"
+                />
+              </label>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 text-[12px]">
+              <label className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">
+                  {t(lang, "生效防抖延迟 (秒)", "Enter Delay (s)")}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={editing.enter_delay_secs}
+                  onChange={(e) =>
+                    setEditing({ ...editing, enter_delay_secs: Number(e.target.value) || 0 })
+                  }
+                  className="sb-input sb-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] sb-text-2 block">
+                  {t(lang, "退出余热保持 (秒)", "Exit Hold (s)")}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={300}
+                  value={editing.exit_hold_secs}
+                  onChange={(e) =>
+                    setEditing({ ...editing, exit_hold_secs: Number(e.target.value) || 0 })
+                  }
+                  className="sb-input sb-mono"
+                />
+              </label>
+            </div>
+
+            <div
+              className="flex justify-end gap-2 pt-3"
+              style={{ borderTop: "1px solid var(--sb-border)" }}
+            >
+              <button onClick={() => setEditing(null)} className="sb-btn-secondary">
+                {t(lang, "取消", "Cancel")}
+              </button>
+              <button onClick={handleSaveEditing} className="sb-btn-primary">
+                {t(lang, "保存规则", "Save Rule")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Running Process Picker Modal */}
+      {procModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          onClick={() => setProcModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-xl max-h-[80vh] flex flex-col rounded-lg p-5 space-y-3"
+            style={{
+              backgroundColor: "var(--sb-panel)",
+              border: "1px solid var(--sb-border-strong)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold">
+                {t(lang, "选择正在运行的程序", "Pick Running Process")}
+              </h3>
+              <button
+                onClick={() => setProcModalOpen(false)}
+                className="sb-btn-ghost !w-7 !h-7 !p-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              value={procQuery}
+              onChange={(e) => setProcQuery(e.target.value)}
+              placeholder={t(lang, "搜索进程名或窗口标题...", "Search process or window title...")}
+              className="sb-input"
+            />
+            <div className="flex-1 overflow-y-auto divide-y divide-[var(--sb-border)] pr-1">
+              {filteredProcs.map((p) => (
+                <button
+                  key={`${p.pid}-${p.name}`}
+                  onClick={() => {
+                    const rule = makeEmptyRule(650);
+                    rule.name = p.name.replace(/\.exe$/i, "");
+                    rule.matchers.process_names = [p.name];
+                    setProcModalOpen(false);
+                    setEditing(rule);
+                  }}
+                  className="w-full text-left py-2.5 px-2 hover:bg-[var(--sb-panel-2)] transition-colors cursor-pointer flex items-center justify-between gap-3 rounded"
+                >
+                  <div className="min-w-0">
+                    <div className="sb-mono text-[12px] font-medium truncate flex items-center gap-2">
+                      {p.name}
+                      {p.is_foreground && (
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded font-sans"
+                          style={{
+                            backgroundColor: "var(--sb-accent-soft)",
+                            color: "var(--sb-accent)",
+                          }}
+                        >
+                          {t(lang, "前台", "Foreground")}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] sb-muted truncate">
+                      {p.window_title || p.exe_path}
+                    </div>
+                  </div>
+                  <span
+                    className="text-[11px] font-medium shrink-0"
+                    style={{ color: "var(--sb-accent)" }}
+                  >
+                    + {t(lang, "创建规则", "Add")}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Auto-detected Game Libraries Modal */}
+      {gameModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          onClick={() => setGameModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-lg p-5 space-y-3"
+            style={{
+              backgroundColor: "var(--sb-panel)",
+              border: "1px solid var(--sb-border-strong)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold">
+                {t(lang, "检测到的游戏库目录", "Detected Game Libraries")}
+              </h3>
+              <button
+                onClick={() => setGameModalOpen(false)}
+                className="sb-btn-ghost !w-7 !h-7 !p-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {gameDirs.length === 0 ? (
+              <div className="text-[12px] sb-muted py-6 text-center">
+                {t(lang, "未检测到常见游戏目录", "No common game directories detected")}
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--sb-border)]">
+                {gameDirs.map((dir) => (
+                  <button
+                    key={dir}
+                    onClick={() => {
+                      const rule = makeEmptyRule(500);
+                      rule.name = `${dir.split("\\")[1] || "Games"} 批量提速`;
+                      rule.matchers.path_globs = [dir];
+                      setGameModalOpen(false);
+                      setEditing(rule);
+                    }}
+                    className="w-full text-left py-2.5 px-2 hover:bg-[var(--sb-panel-2)] transition-colors cursor-pointer flex items-center justify-between gap-3 rounded"
+                  >
+                    <span className="sb-mono text-[12px] truncate">{dir}</span>
+                    <span
+                      className="text-[11px] font-medium shrink-0"
+                      style={{ color: "var(--sb-accent)" }}
+                    >
+                      + {t(lang, "导入", "Import")}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Share Single Rule Modal */}
+      {shareRule && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          onClick={() => setShareRule(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-lg p-5 space-y-3"
+            style={{
+              backgroundColor: "var(--sb-panel)",
+              border: "1px solid var(--sb-border-strong)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold">
+                {t(lang, "分享规则：", "Share Rule: ")}
+                {shareRule.name}
+              </h3>
+              <button
+                onClick={() => setShareRule(null)}
+                className="sb-btn-ghost !w-7 !h-7 !p-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <textarea
+              readOnly
+              rows={12}
+              value={JSON.stringify(shareRule, null, 2)}
+              className="sb-input !h-auto py-2 sb-mono !text-[11px]"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                className="sb-btn-secondary"
+                onClick={() => {
+                  const text = JSON.stringify(shareRule, null, 2);
+                  const blob = new Blob([text], { type: "application/json" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `rule-${shareRule.id}.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                {t(lang, "下载 JSON", "Download")}
+              </button>
+              <button
+                className="sb-btn-primary"
+                onClick={() => {
+                  navigator.clipboard
+                    ?.writeText(JSON.stringify(shareRule, null, 2))
+                    .catch(() => {});
+                  setCopiedId(shareRule.id);
+                  setTimeout(() => setCopiedId(null), 1500);
+                }}
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {copiedId === shareRule.id
+                  ? t(lang, "已复制", "Copied")
+                  : t(lang, "复制 JSON", "Copy")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import Single Rule Modal */}
+      {importModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          onClick={() => setImportModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-lg p-5 space-y-3"
+            style={{
+              backgroundColor: "var(--sb-panel)",
+              border: "1px solid var(--sb-border-strong)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold">
+                {t(lang, "导入场景规则 (JSON)", "Import Rule (JSON)")}
+              </h3>
+              <button
+                onClick={() => setImportModalOpen(false)}
+                className="sb-btn-ghost !w-7 !h-7 !p-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex justify-between items-center text-[11.5px] sb-muted">
+              <span>{t(lang, "粘贴单条规则 JSON 或从文件读取", "Paste a rule JSON or load from file")}</span>
+              <label className="sb-btn-secondary !h-7 text-[11px] cursor-pointer">
+                <Upload className="w-3 h-3" />
+                {t(lang, "选择文件", "Load File")}
+                <input
+                  type="file"
+                  accept=".json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    setImportJsonText(await f.text());
+                    setImportErr(null);
+                  }}
+                />
+              </label>
+            </div>
+            <textarea
+              rows={10}
+              value={importJsonText}
+              onChange={(e) => setImportJsonText(e.target.value)}
+              placeholder='{"name":"My Game","priority":600,"combine_mode":"Exclusive","matchers":{...},"action":{...}}'
+              className="sb-input !h-auto py-2 sb-mono !text-[11px]"
+            />
+            {importErr && (
+              <p className="text-[11.5px]" style={{ color: "var(--sb-danger)" }}>
+                {importErr}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setImportModalOpen(false)}
+                className="sb-btn-secondary"
+              >
+                {t(lang, "取消", "Cancel")}
+              </button>
+              <button
+                className="sb-btn-primary"
+                onClick={async () => {
+                  try {
+                    const parsed = JSON.parse(importJsonText) as Partial<PriorityRule>;
+                    if (!parsed.name || !parsed.matchers || !parsed.action) {
+                      throw new Error(
+                        t(
+                          lang,
+                          "规则 JSON 必须包含 name、matchers 和 action 字段",
+                          "Rule JSON must contain name, matchers, and action",
+                        ),
+                      );
+                    }
+                    const rawId = parsed.id?.trim() || `rule-${Date.now()}`;
+                    const uniqueId = config.rules.some((r) => r.id === rawId)
+                      ? `rule-${Date.now()}`
+                      : rawId;
+                    const imported: PriorityRule = {
+                      ...makeEmptyRule(parsed.priority ?? 600),
+                      ...parsed,
+                      id: uniqueId,
+                      enabled: parsed.enabled ?? true,
+                    };
+                    await saveRules([...config.rules, imported]);
+                    setImportModalOpen(false);
+                  } catch (e) {
+                    setImportErr(e instanceof Error ? e.message : String(e));
+                  }
+                }}
+              >
+                {t(lang, "导入并添加", "Import & Add")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

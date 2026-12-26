@@ -1,0 +1,507 @@
+import React, { useEffect, useState } from "react";
+import { Check, Download, ExternalLink, RefreshCw, Save, Upload } from "lucide-react";
+import type { AppConfig, HardwareSpecs, TransportPreference, UpdateCheckResult } from "../lib/types";
+import { api } from "../lib/api";
+import { t } from "../lib/i18n";
+import { SelectField, Switch } from "./ui";
+
+interface Props {
+  config: AppConfig;
+  specs: HardwareSpecs | null;
+  onSaveConfig: (cfg: AppConfig) => Promise<void>;
+  updateResult: UpdateCheckResult | null;
+  onUpdateResult: (res: UpdateCheckResult | null) => void;
+}
+
+export const SystemSettingsView: React.FC<Props> = ({
+  config,
+  specs,
+  onSaveConfig,
+  updateResult,
+  onUpdateResult,
+}) => {
+  const lang = config.general.language;
+  const [draft, setDraft] = useState<AppConfig>(config);
+  const [saved, setSaved] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateErr, setUpdateErr] = useState<string | null>(null);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateErr(null);
+    try {
+      const res = await api.checkForUpdates();
+      onUpdateResult(res);
+    } catch (e) {
+      setUpdateErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  useEffect(() => {
+    setDraft(config);
+  }, [config]);
+
+  const dirty = JSON.stringify(draft) !== JSON.stringify(config);
+
+  const handleSave = async () => {
+    await onSaveConfig(draft);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 1800);
+  };
+
+  const handleExport = () => {
+    const blob = new Blob([JSON.stringify(config, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "sharkbox-rs-config.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const parsed = JSON.parse(text) as AppConfig;
+    setDraft(parsed);
+    await onSaveConfig(parsed);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 1800);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[12.5px] sb-text-2">
+          {t(
+            lang,
+            "查看本机硬件信息并管理应用偏好、启动行为与配置文件。",
+            "Inspect hardware profile and manage application preferences and configuration.",
+          )}
+        </p>
+        <div className="flex items-center gap-2">
+          {dirty && !saved && (
+            <span className="text-[11px]" style={{ color: "var(--sb-warn)" }}>
+              {t(lang, "有未保存修改", "Unsaved")}
+            </span>
+          )}
+          <button onClick={handleExport} className="sb-btn-secondary">
+            <Download className="w-3.5 h-3.5" />
+            {t(lang, "导出", "Export")}
+          </button>
+          <label className="sb-btn-secondary cursor-pointer">
+            <Upload className="w-3.5 h-3.5" />
+            {t(lang, "导入", "Import")}
+            <input type="file" accept=".json" onChange={handleImport} className="hidden" />
+          </label>
+          <button
+            onClick={handleSave}
+            className={dirty || saved ? "sb-btn-primary" : "sb-btn-secondary"}
+          >
+            {saved ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+            {saved ? t(lang, "已保存", "Saved") : t(lang, "保存设置", "Save")}
+          </button>
+        </div>
+      </div>
+
+      {/* Hardware Profile Matrix */}
+      <section className="sb-surface overflow-hidden">
+        <div
+          className="px-4 h-9 flex items-center text-[11px] font-medium sb-muted"
+          style={{
+            backgroundColor: "var(--sb-panel-2)",
+            borderBottom: "1px solid var(--sb-border)",
+          }}
+        >
+          {t(lang, "硬件概览", "Hardware Profile")}
+        </div>
+
+        {specs ? (
+          <div className="sb-hairline-grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="p-4 min-w-0" style={{ backgroundColor: "var(--sb-panel)" }}>
+              <div className="text-[11px] sb-muted">{t(lang, "主机 / 系统", "Host / OS")}</div>
+              <div className="text-[13px] font-medium mt-1.5 truncate">
+                {specs.hostname} · {specs.os_name}
+              </div>
+            </div>
+            <div className="p-4 min-w-0" style={{ backgroundColor: "var(--sb-panel)" }}>
+              <div className="text-[11px] sb-muted">{t(lang, "处理器", "Processor")}</div>
+              <div className="text-[13px] font-medium mt-1.5 truncate">
+                {specs.cpu_brand}
+                <span className="sb-mono sb-muted text-[11px] ml-1.5">
+                  {specs.cpu_cores}T
+                </span>
+              </div>
+            </div>
+            <div className="p-4 min-w-0" style={{ backgroundColor: "var(--sb-panel)" }}>
+              <div className="text-[11px] sb-muted">{t(lang, "显卡", "Graphics")}</div>
+              <div
+                className="text-[13px] font-medium mt-1.5 truncate"
+                title={specs.gpu_name ?? undefined}
+              >
+                {specs.gpu_name ?? "N/A"}
+                {specs.gpu_vram_mb ? (
+                  <span className="sb-mono sb-muted text-[11px] ml-1.5">
+                    {specs.gpu_vram_mb} MB
+                  </span>
+                ) : null}
+              </div>
+              {specs.gpu_driver && (
+                <div className="sb-mono text-[10px] sb-muted mt-0.5">
+                  Driver {specs.gpu_driver}
+                </div>
+              )}
+            </div>
+            <div className="p-4 min-w-0" style={{ backgroundColor: "var(--sb-panel)" }}>
+              <div className="text-[11px] sb-muted">{t(lang, "内存容量", "Memory")}</div>
+              <div className="sb-mono text-[13px] font-medium mt-1.5">
+                {specs.mem_total_gb.toFixed(1)} GB
+              </div>
+            </div>
+            <div
+              className="p-4 min-w-0 sm:col-span-2 lg:col-span-2"
+              style={{ backgroundColor: "var(--sb-panel)" }}
+            >
+              <div className="text-[11px] sb-muted mb-2.5">
+                {t(lang, "磁盘卷", "Storage Volumes")}
+              </div>
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-4">
+                {specs.disks.map((d) => {
+                  const used = d.total_gb - d.available_gb;
+                  const pct = d.total_gb > 0 ? Math.min(100, (used / d.total_gb) * 100) : 0;
+                  const label =
+                    d.total_gb < 1
+                      ? `${Math.round(used * 1024)}/${Math.round(d.total_gb * 1024)} MB`
+                      : `${used.toFixed(0)}/${d.total_gb.toFixed(0)} GB`;
+                  return (
+                    <div key={d.mount_point} className="space-y-1.5 min-w-0">
+                      <div className="flex items-center justify-between gap-2 text-[11px] sb-mono whitespace-nowrap">
+                        <span className="font-medium shrink-0">{d.mount_point}</span>
+                        <span className="sb-muted">{label}</span>
+                      </div>
+                      <div
+                        className="h-1 rounded-full overflow-hidden"
+                        style={{ backgroundColor: "var(--sb-track)" }}
+                      >
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${pct}%`, backgroundColor: "var(--sb-text-2)" }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="p-6 text-[12px] sb-muted">{t(lang, "加载中...", "Loading...")}</div>
+        )}
+      </section>
+
+      {/* Preferences */}
+      <section className="sb-surface overflow-hidden">
+        <div
+          className="px-4 h-9 flex items-center text-[11px] font-medium sb-muted"
+          style={{
+            backgroundColor: "var(--sb-panel-2)",
+            borderBottom: "1px solid var(--sb-border)",
+          }}
+        >
+          {t(lang, "偏好设置", "Preferences")}
+        </div>
+
+        <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <span className="text-[11.5px] font-medium sb-text-2 block">
+              {t(lang, "界面语言", "Language")}
+            </span>
+            <SelectField
+              ariaLabel={t(lang, "界面语言", "Language")}
+              value={draft.general.language}
+              options={[
+                { value: "zh-CN", label: "简体中文" },
+                { value: "en-US", label: "English" },
+              ]}
+              onChange={(val) =>
+                setDraft({ ...draft, general: { ...draft.general, language: val } })
+              }
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="text-[11.5px] font-medium sb-text-2 block">
+              {t(lang, "界面主题", "Theme")}
+            </span>
+            <SelectField
+              ariaLabel={t(lang, "界面主题", "Theme")}
+              value={draft.general.theme}
+              options={[
+                { value: "dark", label: t(lang, "深色 (Dark)", "Dark") },
+                { value: "light", label: t(lang, "浅色 (Light)", "Light") },
+              ]}
+              onChange={(val) =>
+                setDraft({ ...draft, general: { ...draft.general, theme: val } })
+              }
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="text-[11.5px] font-medium sb-text-2 block">
+              {t(lang, "温度单位", "Temperature Unit")}
+            </span>
+            <SelectField
+              ariaLabel={t(lang, "温度单位", "Temperature Unit")}
+              value={draft.general.temp_unit}
+              options={[
+                { value: "C", label: "°C (Celsius)" },
+                { value: "F", label: "°F (Fahrenheit)" },
+              ]}
+              onChange={(val) =>
+                setDraft({ ...draft, general: { ...draft.general, temp_unit: val } })
+              }
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="text-[11.5px] font-medium sb-text-2 block">
+              {t(lang, "连接传输偏好", "Transport Preference")}
+            </span>
+            <SelectField
+              ariaLabel={t(lang, "连接传输偏好", "Transport Preference")}
+              value={draft.general.transport_preference ?? "Auto"}
+              options={[
+                { value: "Auto", label: t(lang, "自动 (USB 有线优先)", "Auto (USB first)") },
+                { value: "BleFirst", label: t(lang, "蓝牙优先 (BLE → USB)", "BLE first (BLE → USB)") },
+                { value: "UsbOnly", label: t(lang, "仅 USB 有线", "USB Only") },
+                { value: "BleOnly", label: t(lang, "仅蓝牙 BLE", "BLE Only") },
+              ]}
+              onChange={(val) =>
+                setDraft({
+                  ...draft,
+                  general: {
+                    ...draft.general,
+                    transport_preference: val as TransportPreference,
+                  },
+                })
+              }
+            />
+          </div>
+
+          <label className="space-y-1.5 block">
+            <span className="text-[11.5px] font-medium sb-text-2 block">
+              {t(lang, "LibreHardwareMonitor HTTP 地址 (可选)", "LibreHardwareMonitor HTTP URL (Optional)")}
+            </span>
+            <input
+              value={draft.general.lhm_url ?? ""}
+              placeholder="http://127.0.0.1:8085/data.json"
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  general: { ...draft.general, lhm_url: e.target.value || null },
+                })
+              }
+              className="sb-input sb-mono !text-[12px]"
+            />
+          </label>
+
+          <div
+            className="sb-inset h-11 px-3.5 flex items-center justify-between gap-3 cursor-pointer"
+            onClick={() =>
+              setDraft({
+                ...draft,
+                general: { ...draft.general, close_to_tray: !draft.general.close_to_tray },
+              })
+            }
+          >
+            <span className="text-[12.5px]">
+              {t(lang, "关闭窗口时最小化到系统托盘", "Minimize to tray on close")}
+            </span>
+            <div onClick={(e) => e.stopPropagation()} className="flex items-center">
+              <Switch
+                checked={draft.general.close_to_tray}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    general: { ...draft.general, close_to_tray: checked },
+                  })
+                }
+                label={t(lang, "关闭窗口时最小化到系统托盘", "Minimize to tray on close")}
+              />
+            </div>
+          </div>
+
+          <div
+            className="sb-inset h-11 px-3.5 flex items-center justify-between gap-3 cursor-pointer"
+            onClick={() =>
+              setDraft({
+                ...draft,
+                general: {
+                  ...draft.general,
+                  launch_on_startup: !draft.general.launch_on_startup,
+                },
+              })
+            }
+          >
+            <span className="text-[12.5px]">
+              {t(lang, "开机自动启动", "Launch at Windows startup")}
+            </span>
+            <div onClick={(e) => e.stopPropagation()} className="flex items-center">
+              <Switch
+                checked={draft.general.launch_on_startup}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    general: { ...draft.general, launch_on_startup: checked },
+                  })
+                }
+                label={t(lang, "开机自动启动", "Launch at Windows startup")}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div
+          className="px-5 py-3 flex items-center justify-between text-[11px]"
+          style={{
+            backgroundColor: "var(--sb-panel-2)",
+            borderTop: "1px solid var(--sb-border)",
+          }}
+        >
+          <span className="sb-muted">{t(lang, "本地控制 API", "Local Control API")}</span>
+          <span className="sb-mono sb-text-2">
+            http://127.0.0.1:{config.general.api_port}
+          </span>
+        </div>
+      </section>
+
+      {/* Version & Updates */}
+      <section className="sb-surface overflow-hidden">
+        <div
+          className="px-4 h-9 flex items-center justify-between text-[11px] font-medium sb-muted"
+          style={{
+            backgroundColor: "var(--sb-panel-2)",
+            borderBottom: "1px solid var(--sb-border)",
+          }}
+        >
+          <span>{t(lang, "版本与更新", "Version & Updates")}</span>
+          <span className="sb-mono">v{updateResult?.current_version ?? "0.2.0"}</span>
+        </div>
+
+        <div className="p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 text-[12px]">
+              <div className="font-medium">
+                SharkBox RS <span className="sb-mono sb-text-2">v{updateResult?.current_version ?? "0.2.0"}</span>
+              </div>
+              <p className="text-[11.5px] sb-muted">
+                {t(
+                  lang,
+                  "通过 GitHub Releases 检测最新安装包与版本说明。",
+                  "Check GitHub Releases for newer installers and release notes.",
+                )}
+              </p>
+            </div>
+            <button
+              onClick={handleCheckUpdate}
+              disabled={checkingUpdate}
+              className="sb-btn-secondary"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+              {checkingUpdate
+                ? t(lang, "检查中...", "Checking...")
+                : t(lang, "检查更新", "Check for Updates")}
+            </button>
+          </div>
+
+          {updateErr && (
+            <div
+              className="rounded-md px-3 py-2 text-[12px]"
+              style={{
+                backgroundColor: "var(--sb-danger-soft)",
+                border: "1px solid var(--sb-danger-border)",
+                color: "var(--sb-danger)",
+              }}
+            >
+              {t(lang, "检查更新失败：", "Update check failed: ")}
+              {updateErr}
+            </div>
+          )}
+
+          {updateResult && (
+            <div
+              className="rounded-md p-3.5 space-y-2.5 text-[12px]"
+              style={{
+                backgroundColor: updateResult.has_update
+                  ? "var(--sb-accent-soft)"
+                  : "var(--sb-panel-2)",
+                border: updateResult.has_update
+                  ? "1px solid var(--sb-accent-border)"
+                  : "1px solid var(--sb-border)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium" style={{ color: updateResult.has_update ? "var(--sb-accent)" : "var(--sb-text)" }}>
+                  {updateResult.has_update
+                    ? t(
+                        lang,
+                        `发现新版本 v${updateResult.latest_version}`,
+                        `New version available: v${updateResult.latest_version}`,
+                      )
+                    : t(
+                        lang,
+                        `已是最新版本 (v${updateResult.latest_version})`,
+                        `Up to date (v${updateResult.latest_version})`,
+                      )}
+                </span>
+                {updateResult.published_at && (
+                  <span className="sb-mono text-[10.5px] sb-muted">
+                    {updateResult.published_at.slice(0, 10)}
+                  </span>
+                )}
+              </div>
+
+              {updateResult.has_update && updateResult.release_notes && (
+                <pre className="text-[11px] sb-text-2 whitespace-pre-wrap max-h-32 overflow-y-auto font-sans">
+                  {updateResult.release_notes.slice(0, 600)}
+                </pre>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => api.openExternalUrl(updateResult.release_url)}
+                  className="sb-btn-secondary !h-7 text-[11px]"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  {t(lang, "查看发布页", "Open Release")}
+                </button>
+                {updateResult.has_update && updateResult.nsis_download_url && (
+                  <button
+                    onClick={() => api.openExternalUrl(updateResult.nsis_download_url!)}
+                    className="sb-btn-primary !h-7 text-[11px]"
+                  >
+                    <Download className="w-3 h-3" />
+                    {t(lang, "下载 Setup 安装包", "Download Setup")}
+                  </button>
+                )}
+                {updateResult.has_update && updateResult.msi_download_url && (
+                  <button
+                    onClick={() => api.openExternalUrl(updateResult.msi_download_url!)}
+                    className="sb-btn-secondary !h-7 text-[11px]"
+                  >
+                    <Download className="w-3 h-3" />
+                    {t(lang, "下载 MSI", "Download MSI")}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+};

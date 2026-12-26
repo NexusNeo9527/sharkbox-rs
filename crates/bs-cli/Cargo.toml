@@ -1,0 +1,18 @@
+[package]
+name = "bs-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bs-protocol = { path = "../bs-protocol" }
+bs-transport = { path = "../bs-transport" }
+bs-telemetry = { path = "../bs-telemetry" }
+bs-engine = { path = "../bs-engine" }
+chrono.workspace = true
+tokio.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+hex.workspace = true

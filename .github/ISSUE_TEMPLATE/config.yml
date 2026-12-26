@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Latest Releases & Downloads
+    url: https://github.com/NexusNeo9527/sharkbox-rs/releases/latest
+    about: Download the latest MSI/NSIS installer or standalone executable.
+  - name: Frequently Asked Questions (中文)
+    url: https://github.com/NexusNeo9527/sharkbox-rs#常见问题
+    about: BLE exclusive access, CPU temperature sensors, SmartScreen warnings, and USB/BLE switching.
+  - name: Frequently Asked Questions (English)
+    url: https://github.com/NexusNeo9527/sharkbox-rs/blob/main/README.en.md#faq
+    about: BLE exclusive access, CPU temperature sensors, SmartScreen warnings, and USB/BLE switching.

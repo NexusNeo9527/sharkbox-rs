@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SharkBox RS",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "identifier": "com.sharkbox.rs",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -30,8 +30,8 @@
     "publisher": "SharkBox RS Contributors",
     "copyright": "MIT License",
     "category": "Utility",
-    "shortDescription": "Lightweight native Rust control center for Black Shark BRB02/BRB03 coolers",
-    "longDescription": "Open-source 64-bit Rust + Tauri v2 control center for Black Shark BRB02 Cooler Pro and BRB03 Cooler with USB HID & BLE GATT transport, fan curves, priority rules, RGB lighting, and custom LCD layouts.",
+    "shortDescription": "Lightweight native Rust control center for Black Shark and compatible smart laptop coolers",
+    "longDescription": "Open-source 64-bit control center for Black Shark and compatible smart laptop coolers with multi-brand discovery, customizable gear presets, fan curves, priority rules, RGB lighting, and custom LCD layouts.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

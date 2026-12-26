@@ -4,12 +4,11 @@
 
 <h1>SharkBox RS</h1>
 
-<p><strong>Lightweight, zero-service open-source control center for Black Shark coolers</strong><br />Instant USB / Bluetooth switching, draggable fan curves, per-app automation rules, AudioSync, and custom LCD wallpapers</p>
+<p><strong>Lightweight, zero-service open-source control center for smart laptop coolers</strong><br />Multi-brand cooler discovery (mice/keyboards/headsets blocked), official gear sync & customization, draggable fan curves, per-app auto rules, RGB audio sync & custom LCD wallpapers</p>
 
 <p>
   <a href="https://github.com/NexusNeo9527/sharkbox-rs/releases/latest"><img src="https://img.shields.io/github/v/release/NexusNeo9527/sharkbox-rs?style=flat-square&color=12b886&label=Release" alt="Latest Release" /></a>
   <a href="https://github.com/NexusNeo9527/sharkbox-rs/releases"><img src="https://img.shields.io/github/downloads/NexusNeo9527/sharkbox-rs/total?style=flat-square&color=228be6&label=Downloads" alt="Downloads" /></a>
-  <a href="https://github.com/NexusNeo9527/sharkbox-rs/actions/workflows/ci.yml"><img src="https://github.com/NexusNeo9527/sharkbox-rs/actions/workflows/ci.yml/badge.svg?style=flat-square" alt="CI Status" /></a>
   <a href="https://www.microsoft.com/windows"><img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows" alt="Windows 10/11 x64" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-12b886?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -19,84 +18,91 @@
 </p>
 
 <p>
-  <a href="#download">Download</a> ·
-  <a href="#preview">Preview</a> ·
+  <a href="#download--install">Download</a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#features">Features</a> ·
-  <a href="#faq">FAQ</a> ·
-  <a href="#developers--advanced">Developers &amp; Advanced</a>
+  <a href="#supported-hardware">Hardware</a> ·
+  <a href="#faq">FAQ</a>
 </p>
 
 </div>
 
 ---
 
-## Preview
+## Screenshots
 
 <p align="center">
   <img src=".github/assets/dashboard.png" alt="SharkBox RS Overview" width="100%" />
 </p>
 
-| Fan Curves | App Rules & Diagnostics | RGB & LCD Display |
+| Fan Curves | App Rules & Diagnostics | RGB & LCD |
 | :---: | :---: | :---: |
-| <img src=".github/assets/curves.png" alt="Fan Curves" /> | <img src=".github/assets/rules.png" alt="App Rules & Diagnostics" /> | <img src=".github/assets/lighting.png" alt="RGB & LCD Display" /> |
+| <img src=".github/assets/curves.png" alt="Fan Curves" /> | <img src=".github/assets/rules.png" alt="App Rules & Diagnostics" /> | <img src=".github/assets/lighting.png" alt="RGB & LCD" /> |
 
 ---
 
-## Download
+## Download & Install
 
-Grab the latest prebuilt release from [**GitHub Releases**](https://github.com/NexusNeo9527/sharkbox-rs/releases/latest):
+Grab the latest build from [**GitHub Releases**](https://github.com/NexusNeo9527/sharkbox-rs/releases/latest):
 
-| Package | Filename Pattern | Best For |
+| Package | File Pattern | Best For |
 | :--- | :--- | :--- |
-| **NSIS Installer (Recommended)** | `SharkBox.RS_*_x64-setup.exe` | Bilingual setup wizard with shortcuts & clean uninstall |
-| **MSI Installer** | `SharkBox.RS_*_x64_en-US.msi` | Standard Windows installer for deployment or silent install |
-| **Portable Executable** | `sharkbox-desktop.exe` | Single file, run immediately with no installation |
-| **CLI Tool** | `bs-cli.exe` | Device diagnostics, headless daemon, AudioSync & update check |
-| **Checksums** | `SHA256SUMS.txt` | Verify file integrity |
+| **NSIS Installer (Recommended)** | `SharkBox.RS_*_x64-setup.exe` | Bilingual setup wizard with shortcuts & clean uninstaller |
+| **MSI Installer** | `SharkBox.RS_*_x64_en-US.msi` | Standard Windows Installer for deployment or silent install |
+| **Portable Single File** | `sharkbox-desktop.exe` | Run immediately with zero installation |
+| **Checksums** | `SHA256SUMS.txt` | Verify download integrity |
 
 ### Quick Start
 
-1. **Close the official app** — Before using Bluetooth, exit `BlackSharkEquipmentBox` (or click the **one-click release** button in the top banner).
-2. **Connect your cooler** — Plug in USB or keep Bluetooth enabled; SharkBox RS automatically detects and connects.
-3. **Customize** — Drag your fan curve, add per-app rules, or upload a custom LCD wallpaper and lighting profile.
+1. **Close the official app**: Before connecting over Bluetooth, exit Black Shark Equipment Box (or click **Release & Reconnect** in the top conflict banner).
+2. **Connect your cooler**: Plug in USB or enable Bluetooth. SharkBox RS discovers and connects automatically; you can also switch devices under **Settings → Scan Coolers**.
+3. **Customize**: Pin your everyday default gear (e.g. Gear 2) under **App Rules**, bind games to Gear 3, or customize fan curves and LCD wallpapers.
 
 ---
 
 ## Why SharkBox RS?
 
-| Metric / Capability | Official Equipment Box (`BlackSharkEquipmentBox`) | SharkBox RS |
+| Comparison | Official Black Shark App | SharkBox RS |
 | :--- | :--- | :--- |
-| Footprint | **~731 MB** (Qt5 WebEngine + logs + helpers) | **~14 MB** release binary (single executable) |
-| Architecture | 32-bit main app + 64-bit BLE agent + .NET helper | Pure 64-bit native Rust + WebView2 |
-| Background Services | 3 Windows services (`BlackShark` / `Brb02` / `Brb03`) | **0** extra services (single tray app / optional CLI daemon) |
-| System Telemetry | Periodic `powershell.exe` subprocesses | Native Win32 / NVML / `sysinfo` (zero shell spawning) |
-| Fan Curves | Fixed presets | Draggable curve editor with hysteresis & RPM ramp-rate limits |
-| Per-App Automation | None | Priority rules (`Exclusive` & `Overlay Cap`), path globs, fullscreen, delays |
-| Automation API | Closed | Local HTTP REST API for scripts & macro pads |
-| Theme & Language | Single dark skin | Dark & Light themes, `zh-CN` / `en-US` |
+| Size | **~731 MB** (Qt5 WebEngine + logs + helpers) | **~16 MB** single executable |
+| Architecture | 32-bit UI + 64-bit BLE proxy + .NET helpers | Native 64-bit app |
+| Background Services | 3 Windows services | **0 extra services** (single-instance tray app) |
+| Temperature Telemetry | Periodic `powershell.exe` polling | Native `NVML` / `Lenovo WMI` / `HWiNFO64` / `ACPI` |
+| Cooler Compatibility | Black Shark only | Multi-brand cooler discovery (non-coolers strictly blocked) |
+| Gear RPMs | Fixed | Live firmware sync + per-brand presets + user customization |
+| Cooling Control | Fixed presets | Draggable curves with hysteresis & ramp limits |
+| Per-App Automation | None | Global AC/Battery defaults + rule engine + inline pickers |
+| Themes & Languages | Dark only | Dark / Light themes, English / 简体中文 |
 
 ---
 
 ## Features
 
-### Smart Cooling & Automation
-- **Interactive Fan Curves** — Drag control points directly (`20–95°C` × `800–4000 RPM`), choose sensor sources (`CPU`, `GPU`, max of both, or weighted blend), and tune hysteresis & asymmetric ramp rates.
-- **Process-Aware Rule Engine** — Match by exact process name, directory glob (with auto-detected game library import), foreground/fullscreen state, power source (AC / Battery), and time windows (including overnight wrap-around).
-- **Exclusive & Overlay Modes** — High-priority rules can take full control, while overlay caps enforce quiet limits (e.g. `≤ 1600 RPM` between `23:00–07:00`).
-- **Debouncing, Trace & Simulator** — Enter delays and exit cooldown holds prevent spin-up spikes on alt-tab, backed by live arbitration traces, transition history, and a stateless dry-run simulator.
-- **Per-Rule RGB Triggers** — Automatically apply a lighting effect when a rule activates and restore your baseline effect when it exits.
+### Multi-Brand Cooler Discovery (Coolers Only)
+- **Strict peripheral filtering**: Blocks standard HID pages and keywords so mice, keyboards, gamepads, headsets, and speakers never appear.
+- **Extensible driver support**: Built-in support for Black Shark (`BRB02` / `BRB03`) and generic JieLi `AE30` Bluetooth coolers. Unrecognized smart coolers are listed as candidates with a one-click **Copy Device Fingerprint** button for reporting.
+- **Seamless USB / BLE hot-switching**: Automatically switches between wired USB and Bluetooth when you plug or unplug the cable, and remembers your preferred cooler.
+- **Capability-adaptive UI**: Tachometer scale, gear buttons, and RGB/LCD sections automatically adapt to the connected cooler's capabilities.
 
-### Connectivity & Everyday Usability
-- **Instant USB / Bluetooth Switching** — Hotplugging a USB cable seamlessly transitions between wired and Bluetooth modes without restarting.
-- **One-Click Conflict Release** — Detects when the official Black Shark app or service locks the Bluetooth channel and lets you release and reconnect in one click.
-- **System Tray & Update Checker** — Minimize to tray with quick gear switching, plus built-in GitHub Releases update checks.
-- **JSON Sharing** — Export and import individual automation rules and LCD layout templates as portable JSON files.
+### Official Gear Sync & Customization
+- **Live firmware gear sync**: Automatically reads factory fixed-gear RPMs directly from supported coolers on connect, matching the official toolbox. Also includes a one-click **Sync Firmware** button.
+- **Per-brand default presets**: Tailored defaults for Black Shark, Flydigi, Razer, RedMagic, Llano, IETS, MEMO, and generic JieLi coolers, with safe universal fallbacks.
+- **Per-model customization**: Fine-tune each gear's RPM independently per brand/model via **Overview → Customize Gears** or **Fan Curves**, with one-click reset.
 
-### RGB Lighting, AudioSync & Onboard LCD
-- **Custom Lighting Effects** — 7 RGB modes with color presets, custom picker, brightness, and speed controls, plus BRB03 decorative strip and gear indicator support.
-- **System AudioSync** — Real-time Windows audio loopback spectrum analysis syncs cooler lighting with music and games.
-- **Custom LCD Layouts** — Arrange onboard screen metric slots and coordinate presets to display live system stats.
-- **Custom LCD Wallpaper Upload** — Built-in `428×142` image cropper converts and uploads wallpapers reliably in chunks.
+### Smart Cooling & App Rules
+- **Global Default Policy (AC / Battery)**: Directly lock everyday fallback to fixed Gear 2 (or any gear, curve, custom RPM, or Fan Off) right at the top of **App Rules**.
+- **Draggable Fan Curves**: Drag control nodes with `CPU`, `GPU`, max, or weighted blend sensors, hysteresis, and asymmetric ramp-rate limiting.
+- **Process-Aware Auto Rules**: Pick running apps or game library folders right inside the rule editor, with `Running`, `Foreground`, and `Fullscreen` scopes, delays, cooldown hold, and per-rule RGB triggers.
+
+### RGB Lighting, Audio Sync & LCD Display
+- **RGB & Audio Sync**: 7 lighting modes, custom colors, brightness/speed controls, BRB03 decorative/gear lighting, and live system audio spectrum sync.
+- **LCD Layouts & Wallpapers**: Customizable screen layout templates and a built-in `428×142` wallpaper cropper & uploader.
+
+### Everyday Polish
+- **Single-instance guard**: Re-launching the app brings the existing window to the front instead of spawning duplicates.
+- **Global hotkeys**: `Ctrl+Alt+0` (Auto) and `Ctrl+Alt+1~4` (Gears 1–4), toggleable in Settings.
+- **Sleep / resume support**: Optional fan-off on suspend and instant reconnect on wake.
+- **Silent startup & one-click elevation**: Optional minimized logon startup and one-click **Restart as Administrator** for native CPU temperature reading.
 
 ---
 
@@ -104,155 +110,47 @@ Grab the latest prebuilt release from [**GitHub Releases**](https://github.com/N
 
 | Device | Transport | Status |
 | :--- | :--- | :--- |
-| **BS BRB02 Cooler Pro** (FW `3.0.3`) | Bluetooth LE | ✅ Verified live (read, write, readback, heartbeat, RGB, LCD, telemetry push) |
-| **BS BRB02 Cooler Pro** | USB Wired (HID) | ✅ Native transport & hotplug auto-switching implemented |
-| **BS BRB03 Cooler** | Bluetooth LE & USB Wired | 🟡 Protocol codec, detection & lighting UI implemented (awaiting hardware verification) |
+| **BS BRB02 Cooler Pro** | BLE / USB HID | ✅ Verified live (RPM, firmware gear sync, curves, RGB, LCD) |
+| **BS BRB03 Cooler** | BLE / USB HID | 🟡 Supported (detection, fan control, decorative & gear lights) |
+| **Generic JieLi `AE30` Coolers** | BLE | 🟡 Compatible when advertised with cooler identifiers |
+| **Other Smart Coolers** (Flydigi, Razer, RedMagic, etc.) | USB HID / BLE | 🔍 Detected as candidates with copyable device fingerprint |
 
-> Own a **BS BRB03 Cooler**? Issue reports and diagnostic logs are greatly appreciated! For wire-level protocol details, see [crates/bs-protocol/PROTOCOL.md](./crates/bs-protocol/PROTOCOL.md).
+> Note: Pure 5V USB power-only cooling pads without data chips or Bluetooth cannot be detected by Windows and cannot be controlled by software.
 
 ---
 
 ## FAQ
 
 <details>
-<summary><strong>Why can't SharkBox RS connect over Bluetooth?</strong></summary>
+<summary><strong>How do I keep Gear 2 for normal use and only switch to Gear 3 when gaming?</strong></summary>
 
-Windows BLE GATT allows only one process to hold an exclusive connection to the cooler at a time. Exit the official `BlackSharkEquipmentBox.exe` and stop `Brb02Service.exe`, or click the conflict release button in SharkBox RS's top banner to release the lock and reconnect automatically.
-
-</details>
-
-<details>
-<summary><strong>How do I get accurate CPU temperatures?</strong></summary>
-
-GPU temperature is read directly via native NVIDIA `NVML`. For CPU package temperature, SharkBox RS checks these sources in order:
-1. **HWiNFO64** (recommended): enable *Shared Memory Support* in HWiNFO64 settings.
-2. **LibreHardwareMonitor**: enable its built-in Remote Web Server (HTTP JSON endpoint).
-3. **Fallback**: automatically falls back to `sysinfo` sensors when neither tool is running.
+1. In **App Rules → Global Default Policy**, set **AC Default** to **`Gear 2 Balanced`**.
+2. Set your game rule scope to **`Running`** (not Fullscreen), action to **`Gear 3 High`**, and select your game via **Pick Process** or **Import Games**.
+3. Fullscreen videos won't accidentally ramp up the fan, and alt-tabbing out of a game won't drop back to Gear 2.
 
 </details>
 
 <details>
-<summary><strong>Why does Windows SmartScreen show a warning?</strong></summary>
+<summary><strong>Why can't Bluetooth connect? (Access Denied / Sharing Violation)</strong></summary>
 
-As an independent open-source project without a commercial code-signing certificate, Windows SmartScreen may warn on first launch. After verifying you downloaded from [GitHub Releases](https://github.com/NexusNeo9527/sharkbox-rs/releases/latest) (and optionally checking `SHA256SUMS.txt`), click *More info* → *Run anyway*, or build directly from source.
-
-</details>
-
-<details>
-<summary><strong>What happens when both USB and Bluetooth are available?</strong></summary>
-
-SharkBox RS prefers the lower-latency, more reliable USB wired connection. Unplugging the USB cable automatically falls back to Bluetooth; plugging it back in switches right back to USB.
-
-</details>
-
----
-
-## Developers & Advanced
-
-<details>
-<summary><strong>Build from Source & CLI Commands</strong></summary>
-
-#### Prerequisites
-- Windows 10/11 (x64) with Bluetooth enabled
-- [Rust](https://rustup.rs/) with `stable-x86_64-pc-windows-msvc` (pinned via [rust-toolchain.toml](./rust-toolchain.toml))
-- Visual Studio 2022 Build Tools (MSVC + Windows SDK)
-- [Node.js](https://nodejs.org/) 20+ and npm
-- Microsoft Edge WebView2 Runtime (pre-installed on Windows 11)
-
-#### Build & Launch
-
-```powershell
-# Build frontend and release binaries (target\release\sharkbox-desktop.exe & bs-cli.exe)
-.\scripts\build-desktop.ps1
-
-# Build Tauri MSI + NSIS installers and checksums into dist-release\
-.\scripts\build-installer.ps1
-
-# Launch SharkBox RS
-.\scripts\run-desktop.ps1
-```
-
-#### Tests & CLI Inspector
-
-```powershell
-# Run all workspace unit tests
-cargo test --workspace
-
-# Scan for compatible BLE coolers and check service conflicts
-cargo run -p bs-cli -- scan
-
-# Read-only device inspection (firmware, gears, curves, RGB, LCD, heartbeat)
-cargo run -p bs-cli -- info --listen-secs 3
-
-# Safe live write/readback/restore verification on connected BRB02
-cargo run -p bs-cli -- verify-live
-
-# Run headless background engine + HTTP API (127.0.0.1:28920)
-cargo run -p bs-cli -- serve
-
-# Stream live WASAPI loopback audio spectrum levels
-cargo run -p bs-cli -- audio-sync --secs 30
-
-# Check GitHub Releases for updates
-cargo run -p bs-cli -- check-update
-```
-
-See [crates/bs-protocol/PROTOCOL.md](./crates/bs-protocol/PROTOCOL.md) for the complete `0xA5` wire frame specification, asymmetric checksum discovery (additive TX/heartbeat vs `CRC-16/XMODEM` low byte on RX query responses), and captured hardware traces.
+Windows allows only one app at a time to hold a BLE GATT connection to the cooler. Close the official Black Shark app, or click **Release & Reconnect** in the top banner.
 
 </details>
 
 <details>
-<summary><strong>Local HTTP REST API</strong></summary>
+<summary><strong>CPU temperature is missing — how do I enable it?</strong></summary>
 
-When running `sharkbox-desktop` or `bs-cli serve`, an Axum server listens on `http://127.0.0.1:28920` (configurable in `%APPDATA%\SharkBoxRS\config.json`):
-
-| Method | Endpoint | Description |
-| :--- | :--- | :--- |
-| `GET` | `/api/status` | Live device status, telemetry, active rule evaluation, and switch history |
-| `GET` | `/api/specs` | Static hardware profile (OS, CPU, GPU, memory, disks) |
-| `GET` / `PUT` | `/api/config` | Read or atomically save configuration (`%APPDATA%\SharkBoxRS\config.json`) |
-| `GET` | `/api/processes` | Snapshot of currently running processes and foreground window |
-| `GET` | `/api/game-dirs` | Auto-detected Steam / WeGame / Xbox / Games library globs |
-| `POST` | `/api/simulate` | Stateless dry-run evaluation against current rules |
-| `POST` | `/api/override` | Apply or clear manual gear/RPM override (`until_rule_change` / `minutes` / `permanent`) |
-| `POST` | `/api/device/reconnect` | Trigger immediate scan and reconnection |
-| `POST` | `/api/device/rgb` | Direct RGB switch and effect update |
-| `POST` | `/api/device/decorative-light` | BRB03 decorative strip lighting (`0x17`) |
-| `POST` | `/api/device/gear-light` | BRB03 gear indicator lighting (`0x19`) |
-| `POST` | `/api/device/lcd` | Direct LCD screen power toggle |
-| `POST` | `/api/device/lcd-layout` | Apply custom LCD layout template (`0xC2 SetLcdShowPos`) |
-| `POST` | `/api/device/lcd-wallpaper` | Async chunked upload of `428×142` custom wallpaper (`0xC4` / `0xA4:0xC6`) |
-| `GET` | `/api/update/check` | Query GitHub Releases for newer version & installer assets |
-| `POST` | `/api/conflicts/stop` | Terminate conflicting official Black Shark processes |
+1. **Elevated native WMI** (e.g. `Lenovo WMI` on Legion laptops, zero extra apps): click **Restart as Administrator** in the banner or Settings.
+2. **HWiNFO64**: enable *Shared Memory Support*.
+3. **LibreHardwareMonitor**: enable the *Remote Web Server* (HTTP JSON).
+4. Otherwise falls back to native Windows `ACPI` thermal zones.
 
 </details>
 
 <details>
-<summary><strong>Project Structure</strong></summary>
+<summary><strong>Windows SmartScreen shows "Windows protected your PC"?</strong></summary>
 
-```text
-sharkbox-rs/
-├── .github/
-│   ├── assets/                 # README preview screenshots
-│   ├── ISSUE_TEMPLATE/         # Issue forms and contact links
-│   ├── workflows/              # CI test and Release workflows
-│   └── PULL_REQUEST_TEMPLATE.md
-├── apps/
-│   └── desktop/                # Tauri v2 + React 19 + TypeScript + Tailwind CSS v4 frontend
-├── crates/
-│   ├── bs-protocol/            # 0xA5 frame codec and PROTOCOL.md wire specification
-│   ├── bs-transport/           # WinRT BLE GATT, USB HID + hotplug, conflict detection
-│   ├── bs-telemetry/           # NVML, HWiNFO64, LHM HTTP, WASAPI FFT, power & fullscreen sensors
-│   ├── bs-engine/              # Fan curve evaluator, rule engine, updater, daemon & Axum API
-│   └── bs-cli/                 # CLI inspector, live verifier & headless daemon
-├── scripts/
-│   ├── build-desktop.ps1       # Build release desktop & CLI binaries
-│   ├── build-installer.ps1     # Bundle Tauri MSI / NSIS installers & checksums
-│   └── run-desktop.ps1         # Launch desktop app
-├── CHANGELOG.md                # Release changelog
-├── CONTRIBUTING.md             # Contribution guide
-└── rust-toolchain.toml         # Pinned Rust toolchain
-```
+As an independent open-source project without a paid code-signing certificate, SmartScreen may warn on first run. Verify the checksum against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/NexusNeo9527/sharkbox-rs/releases/latest), then click **More info → Run anyway**.
 
 </details>
 
@@ -260,8 +158,7 @@ sharkbox-rs/
 
 ## Disclaimer & License
 
-SharkBox RS is an **independent, community-developed open-source project** and is **not** affiliated with, endorsed by, or sponsored by Black Shark (黑鲨). Use at your own discretion. Destructive firmware commands (such as factory reset or bootloader entry) are intentionally excluded from normal UI operations.
+SharkBox RS is an **independent community open-source project** and is not affiliated with, endorsed by, or sponsored by Black Shark or any cooler manufacturer. Use at your own risk; destructive commands such as factory reset and bootloader entry are excluded from the UI.
 
 - Changelog: [CHANGELOG.md](./CHANGELOG.md)
-- Contributing: [CONTRIBUTING.md](./CONTRIBUTING.md)
 - License: [MIT License](./LICENSE)

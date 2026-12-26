@@ -10,11 +10,12 @@ use tokio::sync::{broadcast, Mutex, RwLock};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
-use crate::ble_winrt::WinRtBleTransport;
-use crate::usb_hid::Win32UsbHidTransport;
+use crate::ble_winrt::{discover_paired_devices, scan_advertisements, WinRtBleTransport};
+use crate::usb_hid::{discover_cooler_usb_devices, Win32UsbHidTransport};
 use crate::{
-    ActiveTransport, CoolerModel, CoolerTransport, TransportError, TransportInfo, TransportKind,
-    TransportPreference,
+    build_ble_fingerprint, build_usb_fingerprint, ActiveTransport, CoolerModel, CoolerTransport,
+    DeviceCapabilities, DiscoveredCooler, DriverRegistry, GearPreset, TransportError,
+    TransportInfo, TransportKind, TransportPreference,
 };
 
 fn now_ms() -> i64 {
@@ -29,6 +30,14 @@ pub struct DeviceSnapshot {
     pub connected: bool,
     #[serde(default)]
     pub model: CoolerModel,
+    #[serde(default)]
+    pub driver_id: Option<String>,
+    #[serde(default)]
+    pub brand: Option<String>,
+    #[serde(default)]
+    pub capabilities: DeviceCapabilities,
+    #[serde(default)]
+    pub firmware_gears: Option<Vec<GearPreset>>,
     #[serde(default)]
     pub transport_kind: Option<TransportKind>,
     pub firmware_version: Option<String>,
@@ -53,6 +62,10 @@ impl Default for DeviceSnapshot {
         Self {
             connected: false,
             model: CoolerModel::Unknown,
+            driver_id: None,
+            brand: None,
+            capabilities: DeviceCapabilities::default(),
+            firmware_gears: None,
             transport_kind: None,
             firmware_version: None,
             current_rpm: None,
@@ -147,6 +160,185 @@ impl CoolerClient {
         Ok(Self::from_transport(transport))
     }
 
+    /// Connects to a device using its `DiscoveredCooler.id` key:
+    /// `"usb:<path>"`, `"ble:id:<device_id>"`, or `"ble:addr:<hex12>:<type_or_none>"`.
+    pub async fn connect_discovered(target_id: &str) -> Result<Self, TransportError> {
+        if let Some(path) = target_id.strip_prefix("usb:") {
+            Self::connect_usb_by_path(path.to_string()).await
+        } else if let Some(dev_id) = target_id.strip_prefix("ble:id:") {
+            Self::connect_by_id(dev_id.to_string()).await
+        } else if let Some(rest) = target_id.strip_prefix("ble:addr:") {
+            let mut parts = rest.splitn(2, ':');
+            let addr_hex = parts
+                .next()
+                .ok_or_else(|| TransportError::DeviceNotFound(format!("invalid BLE target: {target_id}")))?;
+            let addr = u64::from_str_radix(addr_hex, 16)
+                .map_err(|_| TransportError::DeviceNotFound(format!("invalid BLE addr: {addr_hex}")))?;
+            let addr_type = parts
+                .next()
+                .filter(|s| !s.is_empty() && *s != "none")
+                .and_then(|s| s.parse::<u8>().ok());
+            Self::connect_by_address(addr, addr_type).await
+        } else {
+            Err(TransportError::DeviceNotFound(format!(
+                "unsupported device target id: {target_id}"
+            )))
+        }
+    }
+
+    /// Discovers coolers across USB HID and BLE (strictly filtering out mice,
+    /// keyboards, headsets, gamepads, and audio/HID peripherals).
+    pub async fn discover_coolers(scan_ble_secs: u64) -> Vec<DiscoveredCooler> {
+        let (usb_res, paired_res, adv_res) = tokio::join!(
+            discover_cooler_usb_devices(),
+            discover_paired_devices(false),
+            scan_advertisements(scan_ble_secs, false),
+        );
+
+        let registry = DriverRegistry::default();
+        let mut results = Vec::new();
+
+        if let Ok(usbs) = usb_res {
+            for u in usbs {
+                let name = u
+                    .product_name
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| u.model.display_name().to_string());
+                let (driver_id, brand, supported, model, caps) = match registry.match_usb(&u) {
+                    Some((desc, m, c)) => (Some(desc.id), desc.brand, true, m, Some(c)),
+                    None => {
+                        let b = registry.infer_brand_from_text(&format!(
+                            "{} {}",
+                            u.manufacturer.as_deref().unwrap_or(""),
+                            name
+                        ));
+                        (None, b, false, u.model, None)
+                    }
+                };
+                let fingerprint_summary = build_usb_fingerprint(&u, &brand);
+                results.push(DiscoveredCooler {
+                    id: format!("usb:{}", u.path),
+                    name,
+                    brand,
+                    driver_id,
+                    supported,
+                    model,
+                    transport_kind: TransportKind::Usb,
+                    connected: false,
+                    rssi: None,
+                    usb_vid: Some(u.vid),
+                    usb_pid: Some(u.pid),
+                    usb_usage_page: Some(u.usage_page),
+                    manufacturer: u.manufacturer,
+                    service_uuids: Vec::new(),
+                    capabilities: caps,
+                    fingerprint_summary,
+                });
+            }
+        }
+
+        // Merge paired + advertised BLE coolers by normalized Bluetooth address.
+        let mut ble_map: std::collections::HashMap<String, crate::BleDeviceInfo> =
+            std::collections::HashMap::new();
+        let mut ble_order: Vec<String> = Vec::new();
+
+        if let Ok(paired) = paired_res {
+            for d in paired {
+                let key = d
+                    .bluetooth_address
+                    .map(|a| format!("addr:{a:012X}"))
+                    .unwrap_or_else(|| d.id.clone());
+                if !ble_map.contains_key(&key) {
+                    ble_order.push(key.clone());
+                }
+                ble_map.insert(key, d);
+            }
+        }
+
+        if let Ok(advs) = adv_res {
+            for d in advs {
+                let key = d
+                    .bluetooth_address
+                    .map(|a| format!("addr:{a:012X}"))
+                    .unwrap_or_else(|| d.id.clone());
+                if let Some(existing) = ble_map.get_mut(&key) {
+                    if existing.rssi.is_none() {
+                        existing.rssi = d.rssi;
+                    }
+                    if existing.address_type.is_none() {
+                        existing.address_type = d.address_type;
+                    }
+                    for u in d.service_uuids {
+                        if !existing.service_uuids.contains(&u) {
+                            existing.service_uuids.push(u);
+                        }
+                    }
+                } else {
+                    ble_order.push(key.clone());
+                    ble_map.insert(key, d);
+                }
+            }
+        }
+
+        for key in ble_order {
+            let Some(d) = ble_map.remove(&key) else {
+                continue;
+            };
+            let target_id = if d.is_paired {
+                format!("ble:id:{}", d.id)
+            } else if let Some(addr) = d.bluetooth_address {
+                let t = d
+                    .address_type
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "none".into());
+                format!("ble:addr:{addr:012X}:{t}")
+            } else {
+                format!("ble:id:{}", d.id)
+            };
+
+            let (driver_id, brand, supported, model, caps) = match registry.match_ble(&d) {
+                Some((desc, m, c)) => (Some(desc.id), desc.brand, true, m, Some(c)),
+                None => {
+                    let b = registry.infer_brand_from_text(&d.name);
+                    (None, b, false, CoolerModel::from_name(&d.name), None)
+                }
+            };
+            let fingerprint_summary = build_ble_fingerprint(&d, &brand);
+            results.push(DiscoveredCooler {
+                id: target_id,
+                name: d.name,
+                brand,
+                driver_id,
+                supported,
+                model,
+                transport_kind: TransportKind::Ble,
+                connected: d.is_connected.unwrap_or(false),
+                rssi: d.rssi,
+                usb_vid: None,
+                usb_pid: None,
+                usb_usage_page: None,
+                manufacturer: None,
+                service_uuids: d.service_uuids,
+                capabilities: caps,
+                fingerprint_summary,
+            });
+        }
+
+        results.sort_by(|a, b| {
+            b.supported
+                .cmp(&a.supported)
+                .then_with(|| {
+                    let a_usb = a.transport_kind == TransportKind::Usb;
+                    let b_usb = b.transport_kind == TransportKind::Usb;
+                    b_usb.cmp(&a_usb)
+                })
+                .then_with(|| b.rssi.cmp(&a.rssi))
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+        results
+    }
+
     pub fn from_transport(transport: WinRtBleTransport) -> Self {
         Self::from_active_transport(ActiveTransport::Ble(transport))
     }
@@ -155,10 +347,17 @@ impl CoolerClient {
         let info = transport.info().clone();
         let kind = info.kind;
         let model = info.model;
+        let driver_id = info.driver_id.clone();
+        let brand = info.brand.clone();
+        let capabilities = DeviceCapabilities::for_brand_and_model(brand.as_deref(), model);
         let mut raw_rx = transport.take_raw_rx();
         let state = Arc::new(RwLock::new(DeviceSnapshot {
             connected: true,
             model,
+            driver_id,
+            brand,
+            capabilities,
+            firmware_gears: None,
             transport_kind: Some(kind),
             transport: Some(info),
             ..Default::default()
@@ -631,11 +830,75 @@ impl CoolerClient {
         Ok(info)
     }
 
+    /// Reads fixed-gear factory RPMs (`0x26 GetAnyCoolingConfig`, `is_smart = 0`, `gear = 1..=4`)
+    /// directly from the connected cooler firmware so SharkBox RS matches the official toolbox.
+    /// Stops early on the first timeout so non-0x26 devices only incur ~400ms total.
+    pub async fn sync_firmware_gears(&self) -> Option<Vec<GearPreset>> {
+        let mut gears = self.state.read().await.capabilities.gears.clone();
+        if gears.is_empty() {
+            return None;
+        }
+        let mut updated_any = false;
+        for g in gears.iter_mut() {
+            match self
+                .send_and_expect(
+                    &Request::GetAnyCoolingConfig {
+                        is_smart: 0,
+                        gear: g.gear,
+                    },
+                    0x26,
+                    Duration::from_millis(400),
+                )
+                .await
+            {
+                Ok(Response::CoolingConfig(CoolingConfig::Fixed { rpm, .. }))
+                    if (300..=8000).contains(&rpm) =>
+                {
+                    g.rpm = rpm;
+                    updated_any = true;
+                }
+                Ok(_) => {}
+                Err(TransportError::Timeout(_)) => {
+                    if !updated_any {
+                        debug!(gear = g.gear, "0x26 firmware gear readback timed out; skipping remaining gears");
+                        break;
+                    }
+                }
+                Err(e) => {
+                    debug!(gear = g.gear, err = %e, "0x26 firmware gear readback failed");
+                    if !updated_any {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        if updated_any {
+            let mut st = self.state.write().await;
+            let min_fw = gears.iter().map(|g| g.rpm).min().unwrap_or(st.capabilities.min_rpm);
+            let max_fw = gears.iter().map(|g| g.rpm).max().unwrap_or(st.capabilities.max_rpm);
+            if min_fw < st.capabilities.min_rpm {
+                st.capabilities.min_rpm = min_fw;
+            }
+            if max_fw > st.capabilities.max_rpm {
+                st.capabilities.max_rpm = max_fw;
+            }
+            st.capabilities.gears = gears.clone();
+            st.firmware_gears = Some(gears.clone());
+            Some(gears)
+        } else {
+            None
+        }
+    }
+
     pub async fn refresh_all_state(&self) -> DeviceSnapshot {
         let _ = self.query_firmware_version().await;
         tokio::time::sleep(Duration::from_millis(80)).await;
         let _ = self.query_cooling_config().await;
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let _ = self.sync_firmware_gears().await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
         let _ = self.query_cooling_source().await;
         tokio::time::sleep(Duration::from_millis(80)).await;
         let _ = self.query_rgb_switch().await;

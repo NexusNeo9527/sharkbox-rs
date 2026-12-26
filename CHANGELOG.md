@@ -5,6 +5,18 @@ All notable changes to **SharkBox RS** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-26
+
+### Added
+- **Multi-brand cooler driver architecture & strict cooler-only discovery**: built-in support for Black Shark (`BRB02` / `BRB03`) and generic JieLi `AE30` Bluetooth coolers, strictly filtering out mice, keyboards, gamepads, headsets, and speakers across both USB HID and BLE. Unrecognized smart coolers are listed as candidates with a one-click **Copy Device Fingerprint** button.
+- **Official firmware gear sync (`0x26`) & per-brand customizable gear presets**: automatically reads factory fixed-gear RPMs from supported coolers on connect (with one-click **Sync Firmware**), provides tailored brand default tables (Black Shark, Flydigi, Razer, RedMagic, Llano, IETS, MEMO, Generic JieLi) with universal fallback, and lets users customize each gear's RPM independently per device/model in both Overview and Fan Curves.
+- **Global Default Policy selector** at the top of **App Rules** so users can lock AC/Battery fallback directly to a fixed gear (e.g. Gear 2 `2134 RPM`), curve, custom RPM, or Fan Off.
+- **Inline running-process & game-library pickers** inside the Rule Editor modal, with multi-select toggles, removable process chips, and clean `Escape` layering.
+- **Capability-adaptive UI & tray sync**: tachometer scale, gear presets, RGB/LCD capability notices, sidebar device name, and tray menu gear labels dynamically follow the connected cooler.
+
+### Changed
+- Streamlined GitHub READMEs, issue templates, and Release bundles to be strictly user-facing (removed developer-only markdown files and excluded `bs-cli.exe` from end-user Release assets).
+
 ## [0.2.2] - 2026-12-26
 
 ### Added
@@ -49,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Added official-process conflict detection UI polish and local HTTP endpoints for BRB03 lighting, LCD layouts, wallpapers, and update checks.
-- Updated protocol documentation (now at [`crates/bs-protocol/PROTOCOL.md`](./crates/bs-protocol/PROTOCOL.md)).
+- Updated protocol documentation for BRB03 lighting, audio sync, and screensaver upload commands.
 
 ## 0.1.0 - 2026-12-25
 
@@ -63,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RGB lighting controls, LCD power toggle, periodic telemetry push (`0x07 IssueSystemInfo`), system tray integration, and local Axum REST API (`127.0.0.1:28920`).
 - Bilingual UI (`zh-CN` / `en-US`) with Dark & Light themes.
 
+[0.2.3]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.3
 [0.2.2]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.2
 [0.2.1]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.1
 [0.2.0]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.0

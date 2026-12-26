@@ -16,9 +16,9 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SP_DEVICE_INTERFACE_DETAIL_DATA_W,
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
-    HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
-    HidD_GetProductString, HidD_GetSerialNumberString, HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS,
-    HIDP_STATUS_SUCCESS, PHIDP_PREPARSED_DATA,
+    HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetManufacturerString,
+    HidD_GetPreparsedData, HidD_GetProductString, HidD_GetSerialNumberString, HidP_GetCaps,
+    HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING,
@@ -35,8 +35,9 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::{
-    CoolerModel, CoolerTransport, RawPacket, TransportError, TransportInfo, TransportKind,
-    UsbDeviceInfo, BRB02_USB_PID, BRB03_USB_PID, USB_VENDOR_ID,
+    is_blocked_hid_usage_page, is_cooler_candidate_usb, CoolerModel, CoolerTransport,
+    DriverRegistry, RawPacket, TransportError, TransportInfo, TransportKind, UsbDeviceInfo,
+    BRB02_USB_PID, BRB03_USB_PID, USB_VENDOR_ID,
 };
 
 /// Default Windows HID interrupt report length (1-byte Report ID `0x00` + 64-byte payload).
@@ -111,7 +112,23 @@ fn utf16_buf_to_string(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end]).trim().to_string()
 }
 
-fn query_hid_strings(handle: HANDLE) -> (Option<String>, Option<String>) {
+fn query_hid_strings(handle: HANDLE) -> (Option<String>, Option<String>, Option<String>) {
+    let mut mfg_buf = [0u16; 128];
+    let manufacturer = unsafe {
+        if HidD_GetManufacturerString(
+            handle,
+            mfg_buf.as_mut_ptr() as *mut c_void,
+            (mfg_buf.len() * 2) as u32,
+        )
+        .as_bool()
+        {
+            let s = utf16_buf_to_string(&mfg_buf);
+            if s.is_empty() { None } else { Some(s) }
+        } else {
+            None
+        }
+    };
+
     let mut prod_buf = [0u16; 128];
     let product = unsafe {
         if HidD_GetProductString(
@@ -144,7 +161,7 @@ fn query_hid_strings(handle: HANDLE) -> (Option<String>, Option<String>) {
         }
     };
 
-    (product, serial)
+    (manufacturer, product, serial)
 }
 
 fn query_hid_caps(handle: HANDLE) -> Option<HIDP_CAPS> {
@@ -212,7 +229,7 @@ fn probe_hid_path(path: &str, include_all_vendor: bool) -> Option<UsbDeviceInfo>
         return None;
     }
 
-    let (product_name, serial_number) = query_hid_strings(owned.raw());
+    let (manufacturer, product_name, serial_number) = query_hid_strings(owned.raw());
     let mut model = CoolerModel::from_usb_pid(attrs.ProductID);
     if model == CoolerModel::Unknown {
         if let Some(ref name) = product_name {
@@ -236,10 +253,82 @@ fn probe_hid_path(path: &str, include_all_vendor: bool) -> Option<UsbDeviceInfo>
         } else {
             DEFAULT_HID_REPORT_LEN
         },
+        manufacturer,
         product_name,
         serial_number,
         model,
     })
+}
+
+fn probe_hid_cooler_candidate(path: &str, registry: &DriverRegistry) -> Option<UsbDeviceInfo> {
+    let wide = to_wide_null(path);
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            0, // Non-exclusive metadata query
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+        .ok()?
+    };
+    let owned = OwnedHandle(handle);
+
+    let mut attrs = HIDD_ATTRIBUTES {
+        Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { HidD_GetAttributes(owned.raw(), &mut attrs).as_bool() } {
+        return None;
+    }
+
+    let caps = query_hid_caps(owned.raw())?;
+    let usage_page = caps.UsagePage;
+    let in_len = caps.InputReportByteLength as usize;
+    let out_len = caps.OutputReportByteLength as usize;
+
+    // Strictly block mice/keyboards/gamepads/consumer/standard HID pages.
+    if is_blocked_hid_usage_page(usage_page) || (in_len == 0 && out_len == 0) {
+        return None;
+    }
+
+    let (manufacturer, product_name, serial_number) = query_hid_strings(owned.raw());
+    let mut info = UsbDeviceInfo {
+        path: path.to_string(),
+        vid: attrs.VendorID,
+        pid: attrs.ProductID,
+        usage_page,
+        usage: caps.Usage,
+        input_report_len: in_len,
+        output_report_len: out_len,
+        manufacturer: manufacturer.clone(),
+        product_name: product_name.clone(),
+        serial_number,
+        model: CoolerModel::from_usb_pid(attrs.ProductID),
+    };
+
+    if let Some((_desc, model, _caps)) = registry.match_usb(&info) {
+        info.model = model;
+        return Some(info);
+    }
+
+    if is_cooler_candidate_usb(
+        attrs.VendorID,
+        usage_page,
+        manufacturer.as_deref(),
+        product_name.as_deref(),
+    ) {
+        if info.model == CoolerModel::Unknown {
+            if let Some(ref name) = product_name {
+                info.model = CoolerModel::from_name(name);
+            }
+        }
+        return Some(info);
+    }
+
+    None
 }
 
 fn enumerate_hid_interfaces() -> Result<Vec<String>, TransportError> {
@@ -362,6 +451,61 @@ pub async fn discover_usb_coolers(
     .await?
 }
 
+/// Enumerates cooler-only USB HID devices across all vendors (strictly blocking
+/// mice, keyboards, headsets, gamepads, and standard HID input pages).
+pub async fn discover_cooler_usb_devices() -> Result<Vec<UsbDeviceInfo>, TransportError> {
+    tokio::task::spawn_blocking(move || {
+        let registry = DriverRegistry::default();
+        let paths = enumerate_hid_interfaces()?;
+        let mut by_key: std::collections::HashMap<(u16, u16, String), UsbDeviceInfo> =
+            std::collections::HashMap::new();
+
+        for p in paths {
+            let Some(dev) = probe_hid_cooler_candidate(&p, &registry) else {
+                continue;
+            };
+            let key = (
+                dev.vid,
+                dev.pid,
+                dev.serial_number
+                    .clone()
+                    .or_else(|| dev.product_name.clone())
+                    .unwrap_or_default(),
+            );
+            let score = |d: &UsbDeviceInfo| {
+                let both_io = if d.input_report_len > 0 && d.output_report_len > 0 {
+                    2u8
+                } else {
+                    0u8
+                };
+                let matched = if registry.match_usb(d).is_some() {
+                    4u8
+                } else {
+                    0u8
+                };
+                matched + both_io
+            };
+            match by_key.get(&key) {
+                Some(prev) if score(prev) >= score(&dev) => {}
+                _ => {
+                    by_key.insert(key, dev);
+                }
+            }
+        }
+
+        let mut found: Vec<UsbDeviceInfo> = by_key.into_values().collect();
+        found.sort_by(|a, b| {
+            let a_sup = registry.match_usb(a).is_some();
+            let b_sup = registry.match_usb(b).is_some();
+            b_sup
+                .cmp(&a_sup)
+                .then_with(|| (a.vid, a.pid).cmp(&(b.vid, b.pid)))
+        });
+        Ok(found)
+    })
+    .await?
+}
+
 /// Active native Win32 USB HID Interrupt transport handle for BRB02 / BRB03 coolers.
 pub struct Win32UsbHidTransport {
     info: TransportInfo,
@@ -419,13 +563,40 @@ impl Win32UsbHidTransport {
             None => (0, DEFAULT_HID_REPORT_LEN, DEFAULT_HID_REPORT_LEN),
         };
 
-        let (product_name, _serial) = query_hid_strings(handle.raw());
-        let mut model = CoolerModel::from_usb_pid(attrs.ProductID);
-        if model == CoolerModel::Unknown {
-            if let Some(ref name) = product_name {
-                model = CoolerModel::from_name(name);
+        let (manufacturer, product_name, serial_number) = query_hid_strings(handle.raw());
+        let probe_info = UsbDeviceInfo {
+            path: path.clone(),
+            vid: attrs.VendorID,
+            pid: attrs.ProductID,
+            usage_page,
+            usage: caps.map(|c| c.Usage).unwrap_or(0),
+            input_report_len,
+            output_report_len,
+            manufacturer,
+            product_name: product_name.clone(),
+            serial_number,
+            model: CoolerModel::from_usb_pid(attrs.ProductID),
+        };
+        let registry = DriverRegistry::default();
+        let (driver_id, brand, model) = match registry.match_usb(&probe_info) {
+            Some((desc, matched_model, _)) => {
+                (Some(desc.id), Some(desc.brand), matched_model)
             }
-        }
+            None => {
+                let mut m = probe_info.model;
+                if m == CoolerModel::Unknown {
+                    if let Some(ref name) = product_name {
+                        m = CoolerModel::from_name(name);
+                    }
+                }
+                let inferred = registry.infer_brand_from_text(&format!(
+                    "{} {}",
+                    probe_info.manufacturer.as_deref().unwrap_or(""),
+                    product_name.as_deref().unwrap_or("")
+                ));
+                (None, if inferred == "Unknown" { None } else { Some(inferred) }, m)
+            }
+        };
         let device_name = product_name
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| model.display_name().to_string());
@@ -535,6 +706,8 @@ impl Win32UsbHidTransport {
             device_id: path,
             kind: TransportKind::Usb,
             model,
+            driver_id,
+            brand,
             service_uuid: format!("HID UP:0x{usage_page:04X}"),
             tx_char_uuid: format!("OUT {output_report_len}B (Report ID 0x00)"),
             tx_write_option: "InterruptOut".to_string(),

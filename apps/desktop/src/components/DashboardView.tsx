@@ -11,25 +11,39 @@ import {
   MemoryStick,
   Network,
   RefreshCw,
+  Search,
   Shield,
   ShieldAlert,
+  SlidersHorizontal,
   Thermometer,
 } from "lucide-react";
-import type { EngineStatus, OverrideRequest } from "../lib/types";
+import type { AppConfig, EngineStatus, GearPreset, OverrideRequest } from "../lib/types";
 import { isTauri } from "../lib/api";
-import { formatSensorSource, formatTemp, GEAR_RPMS, t } from "../lib/i18n";
+import { formatGearSource, formatSensorSource, formatTemp, t } from "../lib/i18n";
+import { GearPresetsEditor } from "./GearPresetsEditor";
+
+const DEFAULT_GEARS: GearPreset[] = [
+  { gear: 1, label_zh: "低噪", label_en: "Quiet", rpm: 1200 },
+  { gear: 2, label_zh: "平衡", label_en: "Balanced", rpm: 2134 },
+  { gear: 3, label_zh: "强效", label_en: "High", rpm: 3067 },
+  { gear: 4, label_zh: "超频", label_en: "Max", rpm: 3534 },
+];
 
 interface Props {
   status: EngineStatus;
+  config: AppConfig;
   lang: string;
   tempUnit: string;
   historyCpu: number[];
   historyGpu: number[];
   historyRpm: number[];
+  onSaveConfig: (cfg: AppConfig) => Promise<void>;
+  onRefreshStatus: () => Promise<void>;
   onOverride: (req: OverrideRequest) => Promise<void>;
   onReconnect: () => Promise<void>;
   onStopConflicts: () => Promise<void>;
   onOpenSettings: () => void;
+  onOpenDeviceDiscovery: () => void;
   onNavigateTab: (tab: "cooling" | "rules") => void;
   onRestartAsAdmin: () => Promise<{ ok: boolean }>;
 }
@@ -236,21 +250,23 @@ function FanRotorIcon({ rpm, color }: { rpm: number; color: string }) {
 function TachometerDial({
   rpm,
   targetRpm,
+  maxRpm = 4000,
   connected,
   lang,
 }: {
   rpm: number;
   targetRpm: number | null;
+  maxRpm?: number;
   connected: boolean;
   lang: string;
 }) {
   const gradId = useId().replace(/:/g, "");
   const glowId = useId().replace(/:/g, "");
-  const maxRpm = 4000;
+  const effectiveMax = Math.max(1000, maxRpm);
   const displayRpm = useAnimatedNumber(connected ? rpm : 0, connected);
-  const displayPct = Math.min(1, Math.max(0, displayRpm / maxRpm));
+  const displayPct = Math.min(1, Math.max(0, displayRpm / effectiveMax));
   const targetPct =
-    targetRpm != null ? Math.min(1, Math.max(0, targetRpm / maxRpm)) : null;
+    targetRpm != null ? Math.min(1, Math.max(0, targetRpm / effectiveMax)) : null;
 
   const cx = 110;
   const cy = 104;
@@ -300,18 +316,20 @@ function TachometerDial({
     return { x1, y1, x2, y2, isMajor, isMid, reached, tickColor, i };
   });
 
+  const fmtK = (v: number) =>
+    v === 0 ? "0" : v % 1000 === 0 ? `${v / 1000}K` : `${(v / 1000).toFixed(1)}K`;
   const majorLabels = [
     { frac: 0, text: "0" },
-    { frac: 0.25, text: "1K" },
-    { frac: 0.5, text: "2K" },
-    { frac: 0.75, text: "3K" },
-    { frac: 1, text: "4K" },
+    { frac: 0.25, text: fmtK(Math.round(effectiveMax * 0.25)) },
+    { frac: 0.5, text: fmtK(Math.round(effectiveMax * 0.5)) },
+    { frac: 0.75, text: fmtK(Math.round(effectiveMax * 0.75)) },
+    { frac: 1, text: fmtK(effectiveMax) },
   ];
 
   const zoneColor =
-    displayRpm >= 3200
+    displayPct >= 0.8
       ? "var(--sb-danger)"
-      : displayRpm >= 2500
+      : displayPct >= 0.625
         ? "var(--sb-warn)"
         : "var(--sb-accent)";
 
@@ -540,15 +558,19 @@ function TachometerDial({
 
 export const DashboardView: React.FC<Props> = ({
   status,
+  config,
   lang,
   tempUnit,
   historyCpu,
   historyGpu,
   historyRpm,
+  onSaveConfig,
+  onRefreshStatus,
   onOverride,
   onReconnect,
   onStopConflicts,
   onOpenSettings,
+  onOpenDeviceDiscovery,
   onNavigateTab,
   onRestartAsAdmin,
 }) => {
@@ -558,8 +580,18 @@ export const DashboardView: React.FC<Props> = ({
   const [elevating, setElevating] = useState(false);
   const [customRpm, setCustomRpm] = useState<number>(2000);
   const [customDragging, setCustomDragging] = useState(false);
+  const [showGearEditor, setShowGearEditor] = useState(false);
 
   const dev = status.device;
+  const caps = dev.capabilities;
+  const gears = status.effective_gears?.length
+    ? status.effective_gears
+    : caps?.gears?.length
+      ? caps.gears
+      : DEFAULT_GEARS;
+  const minRpm = caps?.min_rpm ?? 800;
+  const maxRpm = caps?.max_rpm ?? 4000;
+  const supportsStepless = caps?.supports_stepless_rpm ?? true;
   const tel = status.telemetry;
   const ev = status.evaluation;
 
@@ -660,6 +692,7 @@ export const DashboardView: React.FC<Props> = ({
         <TachometerDial
           rpm={dev.current_rpm ?? 0}
           targetRpm={status.target_rpm}
+          maxRpm={maxRpm}
           connected={dev.connected}
           lang={lang}
         />
@@ -673,8 +706,27 @@ export const DashboardView: React.FC<Props> = ({
                   {dev.transport?.device_name ||
                     (dev.model === "Brb03"
                       ? "BS BRB03 Cooler"
-                      : "BS BRB02 Cooler Pro")}
+                      : dev.model === "GenericJieLi"
+                        ? "Generic JieLi Cooler"
+                        : dev.model === "Brb02"
+                          ? "BS BRB02 Cooler Pro"
+                          : t(lang, "智能散热器（未连接）", "Smart Cooler (Offline)"))}
                 </h2>
+                {dev.connected &&
+                  dev.brand &&
+                  !(dev.transport?.device_name ?? "")
+                    .toLowerCase()
+                    .includes(dev.brand.toLowerCase()) && (
+                    <span
+                      className="text-[11px] h-5 px-1.5 inline-flex items-center rounded sb-text-2"
+                      style={{
+                        backgroundColor: "var(--sb-panel-2)",
+                        border: "1px solid var(--sb-border)",
+                      }}
+                    >
+                      {dev.brand}
+                    </span>
+                  )}
                 <span
                   className="inline-flex items-center gap-1.5 h-5 px-2 rounded text-[11px] font-medium"
                   style={
@@ -770,21 +822,61 @@ export const DashboardView: React.FC<Props> = ({
               </div>
             </div>
 
-            <button
-              onClick={onReconnect}
-              className="sb-btn-secondary !h-8"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              {t(lang, "重新连接", "Reconnect")}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={onOpenDeviceDiscovery}
+                className="sb-btn-secondary !h-8"
+              >
+                <Search className="w-3.5 h-3.5" />
+                {t(lang, "切换 / 扫描", "Scan")}
+              </button>
+              <button
+                onClick={onReconnect}
+                className="sb-btn-secondary !h-8"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {t(lang, "重新连接", "Reconnect")}
+              </button>
+            </div>
           </div>
 
           {/* Quick Fan Override bar */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="sb-text-2 font-medium">
-                {t(lang, "散热档位", "Fan Mode")}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="sb-text-2 font-medium">
+                  {t(lang, "散热档位", "Fan Mode")}
+                </span>
+                <span
+                  className="text-[10px] px-1.5 h-4 inline-flex items-center rounded sb-muted"
+                  style={{
+                    backgroundColor: "var(--sb-panel-2)",
+                    border: "1px solid var(--sb-border)",
+                  }}
+                >
+                  {formatGearSource(status.gear_source, lang)}
+                </span>
+                <button
+                  onClick={() => setShowGearEditor((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[10.5px] px-1.5 h-5 rounded cursor-pointer transition-colors"
+                  style={
+                    showGearEditor
+                      ? {
+                          backgroundColor: "var(--sb-accent-soft)",
+                          color: "var(--sb-accent)",
+                          border: "1px solid var(--sb-accent-border)",
+                        }
+                      : {
+                          backgroundColor: "var(--sb-panel-2)",
+                          color: "var(--sb-text-2)",
+                          border: "1px solid var(--sb-border)",
+                        }
+                  }
+                >
+                  <SlidersHorizontal className="w-2.5 h-2.5" />
+                  {t(lang, "自定义档位", "Customize Gears")}
+                </button>
+              </div>
               <div
                 className="inline-flex items-center p-0.5 rounded-md"
                 style={{
@@ -852,19 +944,16 @@ export const DashboardView: React.FC<Props> = ({
                 </span>
               </button>
 
-              {[1, 2, 3, 4].map((g) => {
+              {gears.map((gp) => {
+                const g = gp.gear;
                 const isActive =
                   ev?.manual_override_active &&
                   ev.resolved_action.cooling?.kind === "Gear" &&
                   ev.resolved_action.cooling.value === g;
-                const namesZh = ["", "低噪", "平衡", "强效", "超频"];
-                const namesEn = ["", "Quiet", "Balanced", "High", "Max"];
-                const activeColor =
-                  g === 4 ? "var(--sb-danger)" : "var(--sb-accent)";
-                const activeBg =
-                  g === 4 ? "var(--sb-danger-soft)" : "var(--sb-accent-soft)";
-                const activeBorder =
-                  g === 4 ? "var(--sb-danger-border)" : "var(--sb-accent-border)";
+                const isMax = g === gears[gears.length - 1]?.gear && gears.length >= 4;
+                const activeColor = isMax ? "var(--sb-danger)" : "var(--sb-accent)";
+                const activeBg = isMax ? "var(--sb-danger-soft)" : "var(--sb-accent-soft)";
+                const activeBorder = isMax ? "var(--sb-danger-border)" : "var(--sb-accent-border)";
                 return (
                   <button
                     key={g}
@@ -885,7 +974,7 @@ export const DashboardView: React.FC<Props> = ({
                     }
                   >
                     <span className="text-[12px] font-medium leading-tight flex items-center justify-between">
-                      <span>{g} {t(lang, namesZh[g], namesEn[g])}</span>
+                      <span>{g} {t(lang, gp.label_zh, gp.label_en)}</span>
                       {isActive && (
                         <span
                           className="w-1.5 h-1.5 rounded-full"
@@ -894,7 +983,7 @@ export const DashboardView: React.FC<Props> = ({
                       )}
                     </span>
                     <span className="sb-mono text-[10px] sb-muted mt-0.5">
-                      {GEAR_RPMS[g]}
+                      {gp.rpm}
                     </span>
                   </button>
                 );
@@ -925,50 +1014,63 @@ export const DashboardView: React.FC<Props> = ({
               </button>
             </div>
 
-            {/* Custom stepless RPM slider */}
-            <div
-              className="sb-inset px-3 py-2 flex items-center gap-3 text-[11px]"
-              style={
-                isFixedRpmActive
-                  ? {
-                      backgroundColor: "var(--sb-accent-soft)",
-                      border: "1px solid var(--sb-accent-border)",
-                    }
-                  : undefined
-              }
-            >
-              <span className="sb-text-2 font-medium shrink-0">
-                {t(lang, "自定义转速", "Custom RPM")}
-              </span>
-              <input
-                type="range"
-                min={800}
-                max={4000}
-                step={50}
-                value={Math.min(4000, Math.max(800, displaySliderRpm))}
-                onPointerDown={() => setCustomDragging(true)}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setCustomRpm(val);
-                  if (!customDragging) {
-                    void handleCustomRpmCommit(val);
-                  }
-                }}
-                onPointerUp={(e) => {
-                  const val = Number((e.target as HTMLInputElement).value);
-                  setCustomDragging(false);
-                  void handleCustomRpmCommit(val);
-                }}
-                className="flex-1 min-w-0"
-                aria-label={t(lang, "自定义转速滑块", "Custom RPM slider")}
+            {/* Inline gear RPM customization drawer */}
+            {showGearEditor && (
+              <GearPresetsEditor
+                config={config}
+                status={status}
+                onSaveConfig={onSaveConfig}
+                onSynced={onRefreshStatus}
+                compact
               />
-              <span
-                className="sb-mono font-semibold w-[64px] text-right shrink-0"
-                style={{ color: isFixedRpmActive ? "var(--sb-accent)" : "var(--sb-text)" }}
+            )}
+
+            {/* Custom stepless RPM slider */}
+            {supportsStepless && (
+              <div
+                className="sb-inset px-3 py-2 flex items-center gap-3 text-[11px]"
+                style={
+                  isFixedRpmActive
+                    ? {
+                        backgroundColor: "var(--sb-accent-soft)",
+                        border: "1px solid var(--sb-accent-border)",
+                      }
+                    : undefined
+                }
               >
-                {Math.round(displaySliderRpm)} RPM
-              </span>
-            </div>
+                <span className="sb-text-2 font-medium shrink-0">
+                  {t(lang, "自定义转速", "Custom RPM")}
+                </span>
+                <input
+                  type="range"
+                  min={minRpm}
+                  max={maxRpm}
+                  step={50}
+                  value={Math.min(maxRpm, Math.max(minRpm, displaySliderRpm))}
+                  onPointerDown={() => setCustomDragging(true)}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    setCustomRpm(val);
+                    if (!customDragging) {
+                      void handleCustomRpmCommit(val);
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    const val = Number((e.target as HTMLInputElement).value);
+                    setCustomDragging(false);
+                    void handleCustomRpmCommit(val);
+                  }}
+                  className="flex-1 min-w-0"
+                  aria-label={t(lang, "自定义转速滑块", "Custom RPM slider")}
+                />
+                <span
+                  className="sb-mono font-semibold w-[64px] text-right shrink-0"
+                  style={{ color: isFixedRpmActive ? "var(--sb-accent)" : "var(--sb-text)" }}
+                >
+                  {Math.round(displaySliderRpm)} RPM
+                </span>
+              </div>
+            )}
           </div>
 
           {/* RPM trend sparkline */}
@@ -978,11 +1080,11 @@ export const DashboardView: React.FC<Props> = ({
           >
             <div className="flex items-center justify-between text-[10px] sb-muted">
               <span>{t(lang, "转速趋势 (近 60 秒)", "RPM Trend (60s)")}</span>
-              <span className="sb-mono">0 – 4000 RPM</span>
+              <span className="sb-mono">0 – {maxRpm} RPM</span>
             </div>
             <Sparkline
               data={historyRpm}
-              max={4000}
+              max={maxRpm}
               stroke="var(--sb-accent)"
               height={36}
             />

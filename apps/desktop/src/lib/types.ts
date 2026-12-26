@@ -31,9 +31,57 @@ export interface CharacteristicInfo {
   raw_flags: number;
 }
 
-export type CoolerModel = "Brb02" | "Brb03" | "Unknown";
+export type CoolerModel = "Brb02" | "Brb03" | "GenericJieLi" | "Unknown";
 export type TransportKind = "Ble" | "Usb";
 export type TransportPreference = "Auto" | "UsbOnly" | "BleOnly" | "BleFirst";
+
+export interface GearPreset {
+  gear: number;
+  label_zh: string;
+  label_en: string;
+  rpm: number;
+}
+
+export interface DeviceCapabilities {
+  min_rpm: number;
+  max_rpm: number;
+  gears: GearPreset[];
+  supports_stepless_rpm: boolean;
+  supports_rpm_readback: boolean;
+  supports_rgb: boolean;
+  supports_brb03_lights: boolean;
+  supports_lcd: boolean;
+  supports_lcd_wallpaper: boolean;
+  supports_fan_off: boolean;
+}
+
+export interface DriverDescriptor {
+  id: string;
+  brand: string;
+  name: string;
+  transports: TransportKind[];
+  supported_models: string[];
+  description: string;
+}
+
+export interface DiscoveredCooler {
+  id: string;
+  name: string;
+  brand: string;
+  driver_id: string | null;
+  supported: boolean;
+  model: CoolerModel;
+  transport_kind: TransportKind;
+  connected: boolean;
+  rssi: number | null;
+  usb_vid: number | null;
+  usb_pid: number | null;
+  usb_usage_page: number | null;
+  manufacturer: string | null;
+  service_uuids: string[];
+  capabilities: DeviceCapabilities | null;
+  fingerprint_summary: string;
+}
 
 export interface DecorativeLightConfig {
   zone: number;
@@ -63,6 +111,8 @@ export interface TransportInfo {
   device_id: string;
   kind?: TransportKind;
   model?: CoolerModel;
+  driver_id?: string | null;
+  brand?: string | null;
   service_uuid: string;
   tx_char_uuid: string;
   tx_write_option: string;
@@ -77,6 +127,10 @@ export interface TransportInfo {
 export interface DeviceSnapshot {
   connected: boolean;
   model?: CoolerModel;
+  driver_id?: string | null;
+  brand?: string | null;
+  capabilities?: DeviceCapabilities;
+  firmware_gears?: GearPreset[] | null;
   transport_kind?: TransportKind | null;
   firmware_version: string | null;
   current_rpm: number | null;
@@ -294,6 +348,9 @@ export interface EngineStatus {
   audio_level?: number;
   wallpaper_upload?: WallpaperUploadState;
   is_elevated?: boolean;
+  effective_gears?: GearPreset[];
+  gear_profile_key?: string;
+  gear_source?: "custom" | "device_firmware" | "brand_default" | "default" | string;
 }
 
 export interface GeneralSettings {
@@ -312,6 +369,8 @@ export interface GeneralSettings {
   api_port: number;
   smart_start_stop: boolean;
   transport_preference?: TransportPreference;
+  preferred_device_id?: string | null;
+  last_gear_profile_key?: string | null;
   audio_sync_enabled?: boolean;
   audio_sync_sensitivity?: number;
 }
@@ -354,6 +413,7 @@ export interface AppConfig {
   rules: PriorityRule[];
   active_lcd_template_id?: string;
   lcd_templates?: LcdLayoutTemplate[];
+  gear_profiles?: Record<string, GearPreset[]>;
 }
 
 export interface RunningProcess {

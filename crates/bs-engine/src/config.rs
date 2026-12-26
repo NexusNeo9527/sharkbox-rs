@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use bs_protocol::{
     LcdMetricKind, LcdShowItem, LCD_DEFAULT_SLOT_X, LCD_DEFAULT_SLOT_Y, LCD_SCREEN_HEIGHT,
     LCD_SCREEN_WIDTH,
 };
-use bs_transport::TransportPreference;
+use bs_transport::{GearPreset, TransportPreference};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -52,6 +53,10 @@ pub struct GeneralSettings {
     pub smart_start_stop: bool,
     #[serde(default)]
     pub transport_preference: TransportPreference,
+    #[serde(default)]
+    pub preferred_device_id: Option<String>,
+    #[serde(default)]
+    pub last_gear_profile_key: Option<String>,
     #[serde(default = "default_true")]
     pub audio_sync_enabled: bool,
     #[serde(default = "default_sensitivity")]
@@ -76,6 +81,8 @@ impl Default for GeneralSettings {
             api_port: 28920,
             smart_start_stop: true,
             transport_preference: TransportPreference::Auto,
+            preferred_device_id: None,
+            last_gear_profile_key: None,
             audio_sync_enabled: true,
             audio_sync_sensitivity: 1.0,
         }
@@ -193,6 +200,8 @@ pub struct AppConfig {
     pub active_lcd_template_id: String,
     #[serde(default = "LcdLayoutTemplate::builtin_presets")]
     pub lcd_templates: Vec<LcdLayoutTemplate>,
+    #[serde(default)]
+    pub gear_profiles: HashMap<String, Vec<GearPreset>>,
 }
 
 impl Default for AppConfig {
@@ -284,6 +293,7 @@ impl Default for AppConfig {
             ],
             active_lcd_template_id: default_active_lcd_template_id(),
             lcd_templates: LcdLayoutTemplate::builtin_presets(),
+            gear_profiles: HashMap::new(),
         }
     }
 }

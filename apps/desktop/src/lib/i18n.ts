@@ -1,6 +1,7 @@
 import type {
   CoolingAction,
   FanCurve,
+  GearPreset,
   LcdMetricKind,
   RgbEffectConfig,
   RuleTraceItem,
@@ -29,17 +30,33 @@ export function formatTemp(c: number | null | undefined, unit: string): string {
   return `${Math.round(c)}°C`;
 }
 
+export function formatGearSource(source: string | undefined, lang: string): string {
+  switch (source) {
+    case "custom":
+      return lang === "en-US" ? "Custom" : "已自定义";
+    case "device_firmware":
+      return lang === "en-US" ? "Device Firmware (0x26)" : "原版设备读取 (0x26)";
+    case "brand_default":
+      return lang === "en-US" ? "Brand Default" : "品牌默认";
+    default:
+      return lang === "en-US" ? "Universal Default" : "通用默认";
+  }
+}
+
 export function formatCoolingAction(
   action: CoolingAction | null | undefined,
   lang: string,
   curves?: FanCurve[],
+  gears?: GearPreset[],
 ): string {
   if (!action) return lang === "en-US" ? "Inherit" : "继承下级";
   switch (action.kind) {
-    case "Gear":
+    case "Gear": {
+      const rpm = gears?.find((g) => g.gear === action.value)?.rpm ?? GEAR_RPMS[action.value];
       return lang === "en-US"
-        ? `Gear ${action.value} (${GEAR_RPMS[action.value] ?? ""} RPM)`
-        : `${action.value} 档 (${GEAR_RPMS[action.value] ?? ""} RPM)`;
+        ? `Gear ${action.value} (${rpm ?? ""} RPM)`
+        : `${action.value} 档 (${rpm ?? ""} RPM)`;
+    }
     case "FixedRpm":
       return `${action.value} RPM`;
     case "Curve": {

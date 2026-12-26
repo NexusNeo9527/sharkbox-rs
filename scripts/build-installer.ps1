@@ -30,7 +30,7 @@ try {
         $buildRoot = "$substDrive\"
     }
 
-    Write-Host "[1/4] Installing frontend dependencies & building frontend..." -ForegroundColor Cyan
+    Write-Host "[1/3] Installing frontend dependencies & building frontend..." -ForegroundColor Cyan
     Push-Location (Join-Path $buildRoot "apps\desktop")
     if (-not (Test-Path "node_modules\@tauri-apps\cli")) {
         npm install
@@ -40,13 +40,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
     Pop-Location
 
-    Write-Host "[2/4] Building bs-cli release binary..." -ForegroundColor Cyan
-    Push-Location $buildRoot
-    cargo build --release -p bs-cli
-    if ($LASTEXITCODE -ne 0) { throw "cargo build --release -p bs-cli failed" }
-    Pop-Location
-
-    Write-Host "[3/4] Building Tauri installer bundles ($Bundles)..." -ForegroundColor Cyan
+    Write-Host "[2/3] Building Tauri installer bundles ($Bundles)..." -ForegroundColor Cyan
     $bundleCleanRoot = Join-Path $repoRoot "target\release\bundle"
     foreach ($sub in @("msi", "nsis")) {
         $subDir = Join-Path $bundleCleanRoot $sub
@@ -59,7 +53,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
     Pop-Location
 
-    Write-Host "[4/4] Collecting release artifacts into dist-release/..." -ForegroundColor Cyan
+    Write-Host "[3/3] Collecting user-facing release artifacts into dist-release/..." -ForegroundColor Cyan
     $outDir = Join-Path $repoRoot "dist-release"
     if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
@@ -68,13 +62,10 @@ try {
     $artifacts = @()
 
     $desktopExe = Join-Path $repoRoot "target\release\sharkbox-desktop.exe"
-    $cliExe = Join-Path $repoRoot "target\release\bs-cli.exe"
-    foreach ($f in @($desktopExe, $cliExe)) {
-        if (Test-Path $f) {
-            $dst = Join-Path $outDir (Split-Path $f -Leaf)
-            Copy-Item -Force $f $dst
-            $artifacts += $dst
-        }
+    if (Test-Path $desktopExe) {
+        $dst = Join-Path $outDir (Split-Path $desktopExe -Leaf)
+        Copy-Item -Force $desktopExe $dst
+        $artifacts += $dst
     }
 
     foreach ($sub in @("msi", "nsis")) {

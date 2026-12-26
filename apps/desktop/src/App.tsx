@@ -116,6 +116,7 @@ export function App() {
   const [err, setErr] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [scanTrigger, setScanTrigger] = useState(0);
 
   const [historyCpu, setHistoryCpu] = useState<number[]>([]);
   const [historyGpu, setHistoryGpu] = useState<number[]>([]);
@@ -274,15 +275,24 @@ export function App() {
             border: "1px solid var(--sb-border)",
           }}
         >
-          <div className="flex items-center justify-between text-[12px]">
-            <span className="flex items-center gap-1.5 font-medium">
+          <div className="flex items-center justify-between text-[12px] gap-2">
+            <span className="flex items-center gap-1.5 font-medium min-w-0">
               <span
-                className="w-1.5 h-1.5 rounded-full"
+                className="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{
                   backgroundColor: connected ? "var(--sb-accent)" : "var(--sb-danger)",
                 }}
               />
-              {status?.device.model === "Brb03" ? "BRB03" : "BRB02"}
+              <span className="truncate">
+                {status?.device.transport?.device_name ||
+                  (status?.device.model === "Brb03"
+                    ? "BRB03"
+                    : status?.device.model === "GenericJieLi"
+                      ? "JieLi Cooler"
+                      : status?.device.model === "Brb02"
+                        ? "BRB02"
+                        : t(lang, "散热器", "Cooler"))}
+              </span>
             </span>
             <span
               className="text-[11px] font-medium"
@@ -434,15 +444,22 @@ export function App() {
           ) : tab === "dashboard" ? (
             <DashboardView
               status={status}
+              config={config}
               lang={lang}
               tempUnit={tempUnit}
               historyCpu={historyCpu}
               historyGpu={historyGpu}
               historyRpm={historyRpm}
+              onSaveConfig={handleSaveConfig}
+              onRefreshStatus={poll}
               onOverride={handleOverride}
               onReconnect={handleReconnect}
               onStopConflicts={handleStopConflicts}
               onOpenSettings={() => setTab("settings")}
+              onOpenDeviceDiscovery={() => {
+                setScanTrigger((v) => v + 1);
+                setTab("settings");
+              }}
               onNavigateTab={(next) => setTab(next)}
               onRestartAsAdmin={() => api.restartAsAdmin()}
             />
@@ -451,6 +468,7 @@ export function App() {
               config={config}
               status={status}
               onSaveConfig={handleSaveConfig}
+              onRefreshStatus={poll}
             />
           ) : tab === "rules" ? (
             <RulesView
@@ -469,8 +487,15 @@ export function App() {
           ) : (
             <SystemSettingsView
               config={config}
+              status={status}
               specs={specs}
               onSaveConfig={handleSaveConfig}
+              onDeviceConnected={async () => {
+                const cfg = await api.getConfig().catch(() => null);
+                if (cfg) setConfig(cfg);
+                await poll();
+              }}
+              autoScanToken={scanTrigger}
               updateResult={updateResult}
               onUpdateResult={setUpdateResult}
               isElevated={status.is_elevated ?? false}

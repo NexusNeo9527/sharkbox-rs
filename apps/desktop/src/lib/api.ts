@@ -2,8 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppConfig,
   DecorativeLightConfig,
+  DiscoveredCooler,
+  DriverDescriptor,
   EngineStatus,
   GearLightConfig,
+  GearPreset,
   HardwareSpecs,
   LcdLayoutRequest,
   LcdWallpaperRequest,
@@ -71,6 +74,32 @@ export const api = {
     isTauri()
       ? invoke("reconnect_device")
       : httpJson("/device/reconnect", { method: "POST" }),
+
+  listDrivers: (): Promise<DriverDescriptor[]> =>
+    isTauri() ? invoke("list_drivers") : httpJson("/drivers"),
+
+  discoverCoolers: (scanSecs = 4): Promise<DiscoveredCooler[]> =>
+    isTauri()
+      ? invoke("discover_coolers", { scanSecs })
+      : httpJson(`/devices/discover?scan_secs=${scanSecs}`),
+
+  connectDevice: (deviceId: string, savePreference = true): Promise<{ ok: boolean }> =>
+    isTauri()
+      ? invoke("connect_device", { deviceId, savePreference })
+      : httpJson("/devices/connect", {
+          method: "POST",
+          body: JSON.stringify({ device_id: deviceId, save_preference: savePreference }),
+        }),
+
+  syncDeviceGears: async (): Promise<GearPreset[]> => {
+    if (isTauri()) {
+      return invoke("sync_device_gears");
+    }
+    const res = await httpJson<{ ok: boolean; gears: GearPreset[] }>("/device/sync-gears", {
+      method: "POST",
+    });
+    return res.gears;
+  },
 
   stopConflicts: (): Promise<StopResult[]> =>
     isTauri()

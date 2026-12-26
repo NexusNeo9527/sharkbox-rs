@@ -13,9 +13,10 @@ use bs_telemetry::{
     RunningProcess, TelemetryCollector, TelemetrySnapshot,
 };
 use bs_transport::{
-    detect_official_conflicts, stop_official_conflicts, ConflictingProcess, CoolerClient,
-    DeviceSnapshot, StopResult, TransportKind, TransportPreference, UsbHotplugEvent,
-    UsbHotplugWatcher,
+    brand_default_gears, detect_official_conflicts, gear_profile_key, stop_official_conflicts,
+    ConflictingProcess, CoolerClient, CoolerModel, DeviceSnapshot, DiscoveredCooler,
+    DriverDescriptor, DriverRegistry, GearPreset, StopResult, TransportKind, TransportPreference,
+    UsbHotplugEvent, UsbHotplugWatcher,
 };
 use chrono::{Local, Timelike};
 use serde::{Deserialize, Serialize};
@@ -227,6 +228,12 @@ pub struct EngineStatus {
     pub wallpaper_upload: WallpaperUploadState,
     #[serde(default)]
     pub is_elevated: bool,
+    #[serde(default)]
+    pub effective_gears: Vec<GearPreset>,
+    #[serde(default)]
+    pub gear_profile_key: String,
+    #[serde(default)]
+    pub gear_source: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -290,9 +297,11 @@ impl EngineHandle {
     pub fn new(config_path: PathBuf) -> Self {
         let config = AppConfig::load_or_default(&config_path);
         let lhm_url = config.general.lhm_url.clone();
+        let initial_dev = DeviceSnapshot::default();
+        let (gear_key, gear_source, effective_gears) = resolve_effective_gears(&config, &initial_dev);
         let initial_status = EngineStatus {
             timestamp_ms: now_ms(),
-            device: DeviceSnapshot::default(),
+            device: initial_dev,
             telemetry: None,
             evaluation: None,
             target_rpm: None,
@@ -302,6 +311,9 @@ impl EngineHandle {
             audio_level: 0,
             wallpaper_upload: WallpaperUploadState::default(),
             is_elevated: is_process_elevated(),
+            effective_gears,
+            gear_profile_key: gear_key,
+            gear_source,
         };
         Self {
             config_path,
@@ -359,9 +371,17 @@ impl EngineHandle {
             (res, eng.history())
         };
 
+        let live_dev = if let Some(client) = self.client.read().await.clone() {
+            Some(client.snapshot_state().await)
+        } else {
+            None
+        };
+        let dev_for_eval = live_dev.clone().unwrap_or_default();
+        let (gear_key, gear_source, effective_gears) = resolve_effective_gears(&cfg, &dev_for_eval);
+
         let (mut target_rpm, curve_temp) = match &eval.resolved_action.cooling {
             Some(CoolingAction::FanOff) => (Some(0u16), None),
-            Some(CoolingAction::Gear(g)) => (Some(CoolingAction::gear_to_rpm(*g)), None),
+            Some(CoolingAction::Gear(g)) => (Some(gear_to_rpm_with_presets(*g, &effective_gears)), None),
             Some(CoolingAction::FixedRpm(rpm)) => (Some(*rpm), None),
             Some(CoolingAction::Curve(id)) => {
                 if let Some(curve) = cfg.curves.iter().find(|c| &c.id == id) {
@@ -390,12 +410,6 @@ impl EngineHandle {
         };
         *self.desired.write().await = desired;
 
-        let live_dev = if let Some(client) = self.client.read().await.clone() {
-            Some(client.snapshot_state().await)
-        } else {
-            None
-        };
-
         {
             let mut st = self.status.write().await;
             st.timestamp_ms = tick_ms;
@@ -409,6 +423,9 @@ impl EngineHandle {
             st.target_rpm = target_rpm;
             st.active_curve_temp_c = curve_temp;
             st.history = history;
+            st.effective_gears = effective_gears;
+            st.gear_profile_key = gear_key;
+            st.gear_source = gear_source;
         }
 
         self.device_notify.notify_one();
@@ -508,6 +525,9 @@ impl EngineHandle {
                 // Apply desired state to connected cooler — RPM FIRST, update last_applied_* ONLY on Ok.
                 let dev_snap = if let Some(client) = self.client.read().await.clone() {
                     let desired = self.desired.read().await.clone();
+                    let live_snap = client.snapshot_state().await;
+                    let caps = live_snap.capabilities.clone();
+                    let (_, _, effective_gears) = resolve_effective_gears(&cfg, &live_snap);
 
                     if let Some(rpm) = desired.target_rpm {
                         let mut last = self.last_applied_rpm.lock().await;
@@ -528,7 +548,7 @@ impl EngineHandle {
                                 if fan_ready {
                                     let cfg_cmd = CoolingConfig::Fixed {
                                         flag: 0,
-                                        gear: rpm_to_gear(rpm),
+                                        gear: rpm_to_gear_with_presets(rpm, &effective_gears),
                                         rpm,
                                     };
                                     match client.set_cooling_config(cfg_cmd).await {
@@ -540,6 +560,7 @@ impl EngineHandle {
                         }
                     }
 
+                    if caps.supports_rgb {
                     if let Some(rgb_sw) = desired.rgb_switch {
                         *self.rule_rgb_sw_overridden.lock().await = true;
                         let mut last = self.last_applied_rgb_sw.lock().await;
@@ -620,19 +641,23 @@ impl EngineHandle {
                             }
                         }
                     }
+                    }
 
                     if let Some(lcd_sw) = desired.lcd_switch {
-                        let mut last = self.last_applied_lcd_sw.lock().await;
-                        if *last != Some(lcd_sw) {
-                            match client.set_lcd_switch(lcd_sw).await {
-                                Ok(()) => *last = Some(lcd_sw),
-                                Err(e) => warn!("set_lcd_switch({lcd_sw}) failed: {e}"),
+                        if caps.supports_lcd {
+                            let mut last = self.last_applied_lcd_sw.lock().await;
+                            if *last != Some(lcd_sw) {
+                                match client.set_lcd_switch(lcd_sw).await {
+                                    Ok(()) => *last = Some(lcd_sw),
+                                    Err(e) => warn!("set_lcd_switch({lcd_sw}) failed: {e}"),
+                                }
                             }
                         }
                     }
 
                     // Periodic LCD telemetry push (0x07) — sent after control commands.
-                    if cfg.general.lcd_push_enabled
+                    if caps.supports_lcd
+                        && cfg.general.lcd_push_enabled
                         && tick_ms - last_lcd_push >= cfg.general.lcd_push_interval_ms as i64
                     {
                         if let Some(tel) = self.latest_telemetry.read().await.clone() {
@@ -752,21 +777,20 @@ impl EngineHandle {
         })
     }
 
-    pub async fn try_connect(&self) -> Result<DeviceSnapshot, String> {
+    async fn attach_client(&self, client: CoolerClient) -> DeviceSnapshot {
         let cfg = self.config.read().await.clone();
-        let client = CoolerClient::connect_auto(cfg.general.transport_preference)
-            .await
-            .map_err(|e| e.to_string())?;
         let snap = client.refresh_all_state().await;
-        if let Some(tpl) = cfg
-            .lcd_templates
-            .iter()
-            .find(|t| t.id == cfg.active_lcd_template_id)
-        {
-            let items = tpl.to_lcd_show_items();
-            if !items.is_empty() {
-                if let Err(e) = client.set_lcd_show_pos(tpl.flag, items).await {
-                    debug!(template = %tpl.id, err = %e, "initial LCD layout push skipped");
+        if snap.capabilities.supports_lcd {
+            if let Some(tpl) = cfg
+                .lcd_templates
+                .iter()
+                .find(|t| t.id == cfg.active_lcd_template_id)
+            {
+                let items = tpl.to_lcd_show_items();
+                if !items.is_empty() {
+                    if let Err(e) = client.set_lcd_show_pos(tpl.flag, items).await {
+                        debug!(template = %tpl.id, err = %e, "initial LCD layout push skipped");
+                    }
                 }
             }
         }
@@ -782,22 +806,129 @@ impl EngineHandle {
         *self.last_applied_rgb_sw.lock().await = None;
         *self.last_applied_lcd_sw.lock().await = None;
         *self.last_applied_rgb_eff.lock().await = None;
+        let key = gear_profile_key(snap.driver_id.as_deref(), snap.brand.as_deref(), snap.model);
+        if cfg.general.last_gear_profile_key.as_deref() != Some(&key) {
+            let mut next_cfg = self.config.read().await.clone();
+            next_cfg.general.last_gear_profile_key = Some(key);
+            let _ = next_cfg.save_atomic(&self.config_path);
+            *self.config.write().await = next_cfg;
+        }
         self.status.write().await.device = snap.clone();
+        self.evaluate_now().await;
         self.device_notify.notify_one();
         info!(
             model = %snap.model.display_name(),
+            brand = ?snap.brand,
+            driver = ?snap.driver_id,
             transport = ?snap.transport_kind,
             fw = ?snap.firmware_version,
-            "connected to Black Shark cooler"
+            "connected to cooler"
         );
-        Ok(snap)
+        snap
+    }
+
+    pub async fn try_connect(&self) -> Result<DeviceSnapshot, String> {
+        let cfg = self.config.read().await.clone();
+        let client = if let Some(ref pref_id) = cfg.general.preferred_device_id {
+            match CoolerClient::connect_discovered(pref_id).await {
+                Ok(c) => c,
+                Err(e) => {
+                    debug!(target = %pref_id, err = %e, "preferred cooler unavailable, falling back to auto discovery");
+                    CoolerClient::connect_auto(cfg.general.transport_preference)
+                        .await
+                        .map_err(|e| e.to_string())?
+                }
+            }
+        } else {
+            CoolerClient::connect_auto(cfg.general.transport_preference)
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        Ok(self.attach_client(client).await)
+    }
+
+    pub async fn connect_device(
+        &self,
+        device_id: String,
+        save_preference: bool,
+    ) -> Result<DeviceSnapshot, String> {
+        self.disconnect_device().await;
+        let client = CoolerClient::connect_discovered(&device_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        if save_preference {
+            let mut new_cfg = self.config.read().await.clone();
+            new_cfg.general.preferred_device_id = Some(device_id);
+            let _ = new_cfg.save_atomic(&self.config_path);
+            *self.config.write().await = new_cfg;
+        }
+        Ok(self.attach_client(client).await)
+    }
+
+    pub async fn discover_coolers(&self, scan_ble_secs: u64) -> Vec<DiscoveredCooler> {
+        let mut found = CoolerClient::discover_coolers(scan_ble_secs.clamp(1, 10)).await;
+        let active_transport = if let Some(c) = self.client.read().await.clone() {
+            let snap = c.snapshot_state().await;
+            if snap.connected { snap.transport } else { None }
+        } else {
+            None
+        };
+        if let Some(ref tr) = active_transport {
+            let active_id_low = tr.device_id.to_ascii_lowercase();
+            for item in &mut found {
+                if tr.kind == TransportKind::Usb && item.transport_kind == TransportKind::Usb {
+                    if let Some(p) = item.id.strip_prefix("usb:") {
+                        if p.eq_ignore_ascii_case(&tr.device_id) {
+                            item.connected = true;
+                        }
+                    }
+                } else if tr.kind == TransportKind::Ble && item.transport_kind == TransportKind::Ble {
+                    if let Some(id) = item.id.strip_prefix("ble:id:") {
+                        if id.to_ascii_lowercase() == active_id_low {
+                            item.connected = true;
+                        }
+                    } else if let Some(rest) = item.id.strip_prefix("ble:addr:") {
+                        let addr_hex = rest.split(':').next().unwrap_or("").to_ascii_lowercase();
+                        if !addr_hex.is_empty() && active_id_low.replace(':', "").contains(&addr_hex) {
+                            item.connected = true;
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    pub fn list_drivers(&self) -> Vec<DriverDescriptor> {
+        DriverRegistry::default().list_descriptors()
+    }
+
+    pub async fn sync_device_gears(&self) -> Result<Vec<GearPreset>, String> {
+        let client = self
+            .client
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| "散热器未连接".to_string())?;
+        let gears = client
+            .sync_firmware_gears()
+            .await
+            .ok_or_else(|| "当前设备未响应 0x26 原版档位查询，已保持品牌或自定义默认值".to_string())?;
+        self.status.write().await.device = client.snapshot_state().await;
+        self.evaluate_now().await;
+        Ok(gears)
     }
 
     pub async fn status(&self) -> EngineStatus {
+        let cfg = self.config.read().await.clone();
         let mut st = self.status.read().await.clone();
         if let Some(client) = self.client.read().await.clone() {
             st.device = client.snapshot_state().await;
         }
+        let (key, source, gears) = resolve_effective_gears(&cfg, &st.device);
+        st.gear_profile_key = key;
+        st.gear_source = source;
+        st.effective_gears = gears;
         st
     }
 
@@ -870,6 +1001,9 @@ impl EngineHandle {
             "device": {
                 "connected": st.device.connected,
                 "model": st.device.model,
+                "brand": st.device.brand,
+                "driver_id": st.device.driver_id,
+                "capabilities": st.device.capabilities,
                 "transport_kind": st.device.transport_kind,
                 "firmware_version": st.device.firmware_version,
                 "current_rpm": st.device.current_rpm,
@@ -891,6 +1025,7 @@ impl EngineHandle {
             "recent_history": recent_history,
             "general_settings": {
                 "transport_preference": cfg.general.transport_preference,
+                "preferred_device_id": cfg.general.preferred_device_id,
                 "launch_on_startup": cfg.general.launch_on_startup,
                 "launch_as_admin": cfg.general.launch_as_admin,
                 "start_minimized": cfg.general.start_minimized,
@@ -1216,21 +1351,120 @@ impl EngineHandle {
     }
 }
 
-fn rpm_to_gear(rpm: u16) -> u8 {
-    if rpm <= 1650 {
-        1
-    } else if rpm <= 2600 {
-        2
-    } else if rpm <= 3300 {
-        3
+/// Resolves the active gear RPM table with strict 4-tier priority:
+/// 1. User Custom (`cfg.gear_profiles[profile_key]`)
+/// 2. Live Device Firmware Readback (`dev.firmware_gears` from `0x26`)
+/// 3. Brand / Model Default (`brand_default_gears`)
+/// 4. Universal Fallback Default (`1200 / 2134 / 3067 / 3534`)
+pub fn resolve_effective_gears(
+    cfg: &AppConfig,
+    dev: &DeviceSnapshot,
+) -> (String, String, Vec<GearPreset>) {
+    let profile_key = if dev.connected {
+        gear_profile_key(dev.driver_id.as_deref(), dev.brand.as_deref(), dev.model)
+    } else if let Some(ref last_key) = cfg.general.last_gear_profile_key {
+        if !last_key.trim().is_empty() {
+            last_key.clone()
+        } else {
+            "default".into()
+        }
     } else {
-        4
+        "default".into()
+    };
+
+    if let Some(custom) = cfg.gear_profiles.get(&profile_key) {
+        if !custom.is_empty() {
+            return (profile_key, "custom".into(), custom.clone());
+        }
     }
+
+    if dev.connected {
+        if let Some(ref fw) = dev.firmware_gears {
+            if !fw.is_empty() {
+                return (profile_key, "device_firmware".into(), fw.clone());
+            }
+        }
+        let (brand_gears, _, _, is_brand_specific) =
+            brand_default_gears(dev.brand.as_deref(), dev.model);
+        if is_brand_specific {
+            return (profile_key, "brand_default".into(), brand_gears);
+        }
+    }
+
+    let (fallback, _, _, _) = brand_default_gears(None, CoolerModel::Unknown);
+    (profile_key, "default".into(), fallback)
+}
+
+pub fn gear_to_rpm_with_presets(gear: u8, gears: &[GearPreset]) -> u16 {
+    gears
+        .iter()
+        .find(|g| g.gear == gear)
+        .map(|g| g.rpm)
+        .unwrap_or_else(|| CoolingAction::gear_to_rpm(gear))
+}
+
+pub fn rpm_to_gear_with_presets(rpm: u16, gears: &[GearPreset]) -> u8 {
+    gears
+        .iter()
+        .min_by_key(|g| (g.rpm as i32 - rpm as i32).unsigned_abs())
+        .map(|g| g.gear)
+        .unwrap_or_else(|| {
+            if rpm <= 1650 {
+                1
+            } else if rpm <= 2600 {
+                2
+            } else if rpm <= 3300 {
+                3
+            } else {
+                4
+            }
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bs_transport::make_four_gears;
+
+    #[test]
+    fn four_tier_gear_resolution_and_mapping() {
+        let mut cfg = AppConfig::default();
+
+        // Tier 4: disconnected, no saved profile -> universal default
+        let offline = DeviceSnapshot::default();
+        let (k, src, g) = resolve_effective_gears(&cfg, &offline);
+        assert_eq!(k, "default");
+        assert_eq!(src, "default");
+        assert_eq!(gear_to_rpm_with_presets(2, &g), 2134);
+
+        // Tier 3: connected Flydigi -> brand default
+        let mut dev = DeviceSnapshot {
+            connected: true,
+            brand: Some("Flydigi".into()),
+            model: CoolerModel::Unknown,
+            ..Default::default()
+        };
+        let (k3, src3, g3) = resolve_effective_gears(&cfg, &dev);
+        assert_eq!(k3, "flydigi:Unknown");
+        assert_eq!(src3, "brand_default");
+        assert_eq!(g3.iter().map(|p| p.rpm).collect::<Vec<_>>(), vec![1400, 2000, 2600, 3000]);
+        assert_eq!(rpm_to_gear_with_presets(2050, &g3), 2);
+        assert_eq!(rpm_to_gear_with_presets(2900, &g3), 4);
+
+        // Tier 2: connected with firmware 0x26 readback overrides brand default
+        dev.firmware_gears = Some(make_four_gears([1300, 2100, 2900, 3600]));
+        let (_, src2, g2) = resolve_effective_gears(&cfg, &dev);
+        assert_eq!(src2, "device_firmware");
+        assert_eq!(gear_to_rpm_with_presets(1, &g2), 1300);
+
+        // Tier 1: user custom overrides firmware readback
+        cfg.gear_profiles
+            .insert(k3.clone(), make_four_gears([1100, 1900, 2700, 3300]));
+        let (_, src1, g1) = resolve_effective_gears(&cfg, &dev);
+        assert_eq!(src1, "custom");
+        assert_eq!(gear_to_rpm_with_presets(2, &g1), 1900);
+        assert_eq!(rpm_to_gear_with_presets(2750, &g1), 3);
+    }
 
     #[tokio::test]
     async fn apply_override_updates_status_immediately_without_bg_loop() {

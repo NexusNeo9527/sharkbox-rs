@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   Copy,
   Download,
   FolderPlus,
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Share2,
   Trash2,
@@ -171,10 +173,15 @@ function StatusPill({ status, timer, lang }: { status: string; timer: number | n
 export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => {
   const lang = config.general.language;
   const [editing, setEditing] = useState<PriorityRule | null>(null);
+  const [procInputText, setProcInputText] = useState("");
+  const [globInputText, setGlobInputText] = useState("");
   const [procModalOpen, setProcModalOpen] = useState(false);
+  const [procPickerMode, setProcPickerMode] = useState<"create" | "attach">("create");
+  const [procLoading, setProcLoading] = useState(false);
   const [procs, setProcs] = useState<RunningProcess[]>([]);
   const [procQuery, setProcQuery] = useState("");
   const [gameModalOpen, setGameModalOpen] = useState(false);
+  const [gamePickerMode, setGamePickerMode] = useState<"create" | "attach">("create");
   const [gameDirs, setGameDirs] = useState<string[]>([]);
   const [diagTab, setDiagTab] = useState<DiagTab>("live");
   const [shareRule, setShareRule] = useState<PriorityRule | null>(null);
@@ -203,14 +210,31 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setEditing(null);
-        setProcModalOpen(false);
-        setGameModalOpen(false);
+        if (procModalOpen) {
+          setProcModalOpen(false);
+        } else if (gameModalOpen) {
+          setGameModalOpen(false);
+        } else if (shareRule) {
+          setShareRule(null);
+        } else if (importModalOpen) {
+          setImportModalOpen(false);
+        } else {
+          setEditing(null);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [procModalOpen, gameModalOpen, shareRule, importModalOpen]);
+
+  useEffect(() => {
+    if (editing) {
+      setProcInputText(editing.matchers.process_names.join(", "));
+      setGlobInputText(editing.matchers.path_globs.join(", "));
+    }
+    // Sync only when switching to a different rule object/id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing?.id]);
 
   const sortedRules = useMemo(
     () => [...config.rules].sort((a, b) => b.priority - a.priority),
@@ -229,6 +253,58 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
   const saveRules = async (rules: PriorityRule[]) => {
     await onSaveConfig({ ...config, rules });
   };
+
+  const defaultGears = status.effective_gears?.length
+    ? status.effective_gears
+    : status.device.capabilities?.gears?.length
+      ? status.device.capabilities.gears
+      : [
+          { gear: 1, label_zh: "低噪", label_en: "Quiet", rpm: 1200 },
+          { gear: 2, label_zh: "平衡", label_en: "Balanced", rpm: 2134 },
+          { gear: 3, label_zh: "强效", label_en: "High", rpm: 3067 },
+          { gear: 4, label_zh: "超频", label_en: "Max", rpm: 3534 },
+        ];
+
+  const defaultOptions = useMemo(() => {
+    const opts = [
+      ...defaultGears.map((g) => ({
+        value: `gear:${g.gear}`,
+        label: t(
+          lang,
+          `${g.gear}档 ${g.label_zh} (${g.rpm} RPM)`,
+          `Gear ${g.gear} ${g.label_en} (${g.rpm} RPM)`,
+        ),
+      })),
+      ...config.curves.map((c) => ({
+        value: `curve:${c.id}`,
+        label: t(lang, `曲线：${c.name}`, `Curve: ${c.name}`),
+      })),
+      { value: "fixed", label: t(lang, "自定义定速 (RPM)", "Custom RPM") },
+      { value: "off", label: t(lang, "停转 (Fan Off)", "Fan Off") },
+    ];
+    return opts;
+  }, [defaultGears, config.curves, lang]);
+
+  const encodeDefaultCooling = (c: CoolingAction | null | undefined): string => {
+    if (!c || c.kind === "FanOff") return "off";
+    if (c.kind === "Gear") return `gear:${c.value}`;
+    if (c.kind === "Curve") return `curve:${c.value}`;
+    if (c.kind === "FixedRpm") return "fixed";
+    return "off";
+  };
+
+  const decodeDefaultCooling = (val: string, fallbackRpm: number): CoolingAction => {
+    if (val.startsWith("gear:")) return { kind: "Gear", value: Number(val.slice(5)) || 2 };
+    if (val.startsWith("curve:")) return { kind: "Curve", value: val.slice(6) };
+    if (val === "fixed") return { kind: "FixedRpm", value: fallbackRpm };
+    return { kind: "FanOff" };
+  };
+
+  const usingFallback =
+    !status.evaluation?.manual_override_active && !status.evaluation?.winning_rule_id;
+  const onAc = status.telemetry?.power.on_ac ?? true;
+  const acFallbackActive = usingFallback && onAc;
+  const batFallbackActive = usingFallback && !onAc;
 
   const handleToggle = async (ruleId: string) => {
     await saveRules(
@@ -258,16 +334,73 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
     setEditing(null);
   };
 
-  const openProcPicker = async () => {
-    setProcModalOpen(true);
-    const list = await api.listProcesses();
-    setProcs(list);
+  const refreshProcessList = async () => {
+    setProcLoading(true);
+    try {
+      const list = await api.listProcesses();
+      setProcs(list);
+    } finally {
+      setProcLoading(false);
+    }
   };
 
-  const openGameImport = async () => {
+  const openProcPicker = async (mode: "create" | "attach" = "create") => {
+    setProcPickerMode(mode);
+    setProcQuery("");
+    setProcModalOpen(true);
+    await refreshProcessList();
+  };
+
+  const openGameImport = async (mode: "create" | "attach" = "create") => {
+    setGamePickerMode(mode);
     setGameModalOpen(true);
     const dirs = await api.getGameDirs();
     setGameDirs(dirs);
+  };
+
+  const toggleProcessInEditing = (name: string) => {
+    setEditing((prev) => {
+      if (!prev) return prev;
+      const lower = name.toLowerCase();
+      const exists = prev.matchers.process_names.some((n) => n.toLowerCase() === lower);
+      const nextNames = exists
+        ? prev.matchers.process_names.filter((n) => n.toLowerCase() !== lower)
+        : [...prev.matchers.process_names, name];
+      setProcInputText(nextNames.join(", "));
+      return {
+        ...prev,
+        matchers: { ...prev.matchers, process_names: nextNames },
+      };
+    });
+  };
+
+  const removeProcessFromEditing = (name: string) => {
+    setEditing((prev) => {
+      if (!prev) return prev;
+      const lower = name.toLowerCase();
+      const nextNames = prev.matchers.process_names.filter((n) => n.toLowerCase() !== lower);
+      setProcInputText(nextNames.join(", "));
+      return {
+        ...prev,
+        matchers: { ...prev.matchers, process_names: nextNames },
+      };
+    });
+  };
+
+  const toggleGlobInEditing = (dir: string) => {
+    setEditing((prev) => {
+      if (!prev) return prev;
+      const lower = dir.toLowerCase();
+      const exists = prev.matchers.path_globs.some((g) => g.toLowerCase() === lower);
+      const nextGlobs = exists
+        ? prev.matchers.path_globs.filter((g) => g.toLowerCase() !== lower)
+        : [...prev.matchers.path_globs, dir];
+      setGlobInputText(nextGlobs.join(", "));
+      return {
+        ...prev,
+        matchers: { ...prev.matchers, path_globs: nextGlobs },
+      };
+    });
   };
 
   const runSimulation = async () => {
@@ -315,11 +448,11 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
           )}
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <button onClick={openProcPicker} className="sb-btn-secondary">
+          <button onClick={() => openProcPicker("create")} className="sb-btn-secondary">
             <Search className="w-3.5 h-3.5" />
             {t(lang, "抓取运行程序", "Pick Process")}
           </button>
-          <button onClick={openGameImport} className="sb-btn-secondary">
+          <button onClick={() => openGameImport("create")} className="sb-btn-secondary">
             <FolderPlus className="w-3.5 h-3.5" />
             {t(lang, "导入游戏库", "Import Games")}
           </button>
@@ -340,6 +473,124 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
           </button>
         </div>
       </div>
+
+      {/* Global Default Policy (AC / Battery) */}
+      <section className="sb-surface p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <h2 className="text-[13px] font-semibold">
+              {t(lang, "全局默认策略（无规则命中时生效）", "Global Default Policy (Fallback)")}
+            </h2>
+            <p className="text-[11.5px] sb-muted">
+              {t(
+                lang,
+                "想平时稳在 2 档、游戏才上 3 档：将插电默认设为「2档 平衡」，再把游戏规则改为「进程运行中 + 3档」即可避免 2/3 档来回跳动。",
+                "To stay at Gear 2 during normal use and only ramp to Gear 3 for games, set AC default to Gear 2 and bind a Running game rule to Gear 3.",
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {(
+            [
+              {
+                key: "ac_default" as const,
+                title: t(lang, "插电默认 (AC)", "AC Default"),
+                active: acFallbackActive,
+                action: config.ac_default,
+              },
+              {
+                key: "battery_default" as const,
+                title: t(lang, "电池默认 (Battery)", "Battery Default"),
+                active: batFallbackActive,
+                action: config.battery_default,
+              },
+            ] as const
+          ).map((item) => {
+            const selectedVal = encodeDefaultCooling(item.action.cooling);
+            const isFixed = item.action.cooling?.kind === "FixedRpm";
+            const currentRpm = isFixed
+              ? (item.action.cooling as { kind: "FixedRpm"; value: number }).value
+              : 2134;
+            return (
+              <div
+                key={item.key}
+                className="sb-inset p-3 space-y-2"
+                style={
+                  item.active
+                    ? {
+                        backgroundColor: "var(--sb-accent-soft)",
+                        border: "1px solid var(--sb-accent-border)",
+                      }
+                    : undefined
+                }
+              >
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="font-medium">{item.title}</span>
+                  {item.active && (
+                    <span
+                      className="text-[10px] font-medium px-1.5 h-5 inline-flex items-center rounded"
+                      style={{
+                        backgroundColor: "var(--sb-panel)",
+                        color: "var(--sb-accent)",
+                        border: "1px solid var(--sb-accent-border)",
+                      }}
+                    >
+                      {t(lang, "当前生效", "Active")}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <SelectField
+                      ariaLabel={item.title}
+                      value={selectedVal}
+                      options={defaultOptions}
+                      onChange={async (val) => {
+                        const nextCooling = decodeDefaultCooling(val, currentRpm);
+                        await onSaveConfig({
+                          ...config,
+                          [item.key]: {
+                            ...item.action,
+                            cooling: nextCooling,
+                          },
+                        });
+                      }}
+                    />
+                  </div>
+                  {isFixed && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <input
+                        type="number"
+                        min={status.device.capabilities?.min_rpm ?? 800}
+                        max={status.device.capabilities?.max_rpm ?? 4000}
+                        step={50}
+                        value={currentRpm}
+                        onChange={async (e) => {
+                          const v = Math.max(
+                            0,
+                            Math.min(5000, Number(e.target.value) || 0),
+                          );
+                          await onSaveConfig({
+                            ...config,
+                            [item.key]: {
+                              ...item.action,
+                              cooling: { kind: "FixedRpm", value: v },
+                            },
+                          });
+                        }}
+                        className="sb-input sb-mono !w-[86px] !h-9 text-right"
+                      />
+                      <span className="text-[11px] sb-muted">RPM</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Priority Rule Table */}
       <section className="sb-surface overflow-hidden">
@@ -511,7 +762,7 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                   {/* Action column */}
                   <div className="sb-mono text-[12px] flex flex-col gap-1">
                     <span style={{ color: "var(--sb-text)" }}>
-                      {formatCoolingAction(rule.action.cooling, lang, config.curves)}
+                      {formatCoolingAction(rule.action.cooling, lang, config.curves, defaultGears)}
                     </span>
                     {rule.action.max_rpm_cap != null && (
                       <span className="text-[11px]" style={{ color: "var(--sb-warn)" }}>
@@ -627,6 +878,7 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                       status.evaluation?.resolved_action.cooling,
                       lang,
                       config.curves,
+                      defaultGears,
                     )}
                     {status.evaluation?.resolved_action.max_rpm_cap != null
                       ? ` · ≤ ${status.evaluation.resolved_action.max_rpm_cap} RPM`
@@ -785,6 +1037,7 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                           simResult.resolved_action.cooling,
                           lang,
                           config.curves,
+                          defaultGears,
                         )}
                         {simResult.resolved_action.max_rpm_cap != null
                           ? ` · ≤ ${simResult.resolved_action.max_rpm_cap} RPM`
@@ -916,50 +1169,101 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px]">
-              <label className="space-y-1">
-                <span className="text-[11px] sb-text-2 block">
-                  {t(lang, "匹配进程名 (逗号分隔)", "Process Names")}
-                </span>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] sb-text-2">
+                    {t(lang, "匹配进程名 (逗号分隔)", "Process Names")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openProcPicker("attach")}
+                    className="sb-btn-ghost !h-5 !px-1.5 text-[11px]"
+                    style={{ color: "var(--sb-accent)" }}
+                  >
+                    <Search className="w-3 h-3" />
+                    {t(lang, "选择运行进程", "Pick Running")}
+                  </button>
+                </div>
                 <input
-                  value={editing.matchers.process_names.join(", ")}
-                  onChange={(e) =>
+                  value={procInputText}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setProcInputText(raw);
                     setEditing({
                       ...editing,
                       matchers: {
                         ...editing.matchers,
-                        process_names: e.target.value
+                        process_names: raw
                           .split(",")
                           .map((s) => s.trim())
                           .filter(Boolean),
                       },
-                    })
-                  }
+                    });
+                  }}
                   placeholder="EldenRing.exe, Cyberpunk2077.exe"
                   className="sb-input sb-mono"
                 />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] sb-text-2 block">
-                  {t(lang, "目录通配符 (逗号分隔)", "Path Globs")}
-                </span>
+                {editing.matchers.process_names.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {editing.matchers.process_names.map((name) => (
+                      <span
+                        key={name}
+                        className="inline-flex items-center gap-1 h-5 pl-2 pr-1 rounded sb-mono text-[10.5px]"
+                        style={{
+                          backgroundColor: "var(--sb-accent-soft)",
+                          color: "var(--sb-accent)",
+                          border: "1px solid var(--sb-accent-border)",
+                        }}
+                      >
+                        {name}
+                        <button
+                          type="button"
+                          onClick={() => removeProcessFromEditing(name)}
+                          className="w-3.5 h-3.5 rounded inline-flex items-center justify-center hover:opacity-75 cursor-pointer"
+                          aria-label={`Remove ${name}`}
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] sb-text-2">
+                    {t(lang, "目录通配符 (逗号分隔)", "Path Globs")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openGameImport("attach")}
+                    className="sb-btn-ghost !h-5 !px-1.5 text-[11px]"
+                    style={{ color: "var(--sb-accent)" }}
+                  >
+                    <FolderPlus className="w-3 h-3" />
+                    {t(lang, "选择游戏库", "Pick Library")}
+                  </button>
+                </div>
                 <input
-                  value={editing.matchers.path_globs.join(", ")}
-                  onChange={(e) =>
+                  value={globInputText}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setGlobInputText(raw);
                     setEditing({
                       ...editing,
                       matchers: {
                         ...editing.matchers,
-                        path_globs: e.target.value
+                        path_globs: raw
                           .split(",")
                           .map((s) => s.trim())
                           .filter(Boolean),
                       },
-                    })
-                  }
+                    });
+                  }}
                   placeholder="D:\Steam\steamapps\common\**"
                   className="sb-input sb-mono"
                 />
-              </label>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
@@ -981,10 +1285,14 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                   }
                   options={[
                     { value: "none", label: t(lang, "继承下级", "Inherit") },
-                    { value: "gear-1", label: "1档 低噪 (1200 RPM)" },
-                    { value: "gear-2", label: "2档 平衡 (2134 RPM)" },
-                    { value: "gear-3", label: "3档 强效 (3067 RPM)" },
-                    { value: "gear-4", label: "4档 超频 (3534 RPM)" },
+                    ...defaultGears.map((g) => ({
+                      value: `gear-${g.gear}`,
+                      label: t(
+                        lang,
+                        `${g.gear}档 ${g.label_zh} (${g.rpm} RPM)`,
+                        `Gear ${g.gear} ${g.label_en} (${g.rpm} RPM)`,
+                      ),
+                    })),
                     { value: "rpm", label: t(lang, "自定义 RPM", "Custom RPM") },
                     { value: "off", label: t(lang, "停转", "Fan Off") },
                     ...config.curves.map((c) => ({
@@ -1327,7 +1635,7 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
       {/* Running Process Picker Modal */}
       {procModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
           style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
           onClick={() => setProcModalOpen(false)}
         >
@@ -1339,64 +1647,152 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-[15px] font-semibold">
-                {t(lang, "选择正在运行的程序", "Pick Running Process")}
+                {procPickerMode === "attach"
+                  ? t(lang, "勾选要匹配的运行进程", "Select Processes to Match")
+                  : t(lang, "选择正在运行的程序", "Pick Running Process")}
               </h3>
-              <button
-                onClick={() => setProcModalOpen(false)}
-                className="sb-btn-ghost !w-7 !h-7 !p-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={refreshProcessList}
+                  disabled={procLoading}
+                  className="sb-btn-ghost !h-7 !px-2 text-[11px]"
+                  title={t(lang, "刷新进程列表", "Refresh process list")}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${procLoading ? "animate-spin" : ""}`} />
+                  {t(lang, "刷新", "Refresh")}
+                </button>
+                <button
+                  onClick={() => setProcModalOpen(false)}
+                  className="sb-btn-ghost !w-7 !h-7 !p-0"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <input
               value={procQuery}
               onChange={(e) => setProcQuery(e.target.value)}
               placeholder={t(lang, "搜索进程名或窗口标题...", "Search process or window title...")}
               className="sb-input"
+              autoFocus
             />
-            <div className="flex-1 overflow-y-auto divide-y divide-[var(--sb-border)] pr-1">
-              {filteredProcs.map((p) => (
-                <button
-                  key={`${p.pid}-${p.name}`}
-                  onClick={() => {
-                    const rule = makeEmptyRule(650);
-                    rule.name = p.name.replace(/\.exe$/i, "");
-                    rule.matchers.process_names = [p.name];
-                    setProcModalOpen(false);
-                    setEditing(rule);
-                  }}
-                  className="w-full text-left py-2.5 px-2 hover:bg-[var(--sb-panel-2)] transition-colors cursor-pointer flex items-center justify-between gap-3 rounded"
-                >
-                  <div className="min-w-0">
-                    <div className="sb-mono text-[12px] font-medium truncate flex items-center gap-2">
-                      {p.name}
-                      {p.is_foreground && (
+            <div className="flex-1 overflow-y-auto space-y-1 pr-1">
+              {procLoading && filteredProcs.length === 0 ? (
+                <div className="text-[12px] sb-muted py-8 text-center">
+                  {t(lang, "正在读取运行进程...", "Loading running processes...")}
+                </div>
+              ) : filteredProcs.length === 0 ? (
+                <div className="text-[12px] sb-muted py-8 text-center">
+                  {t(lang, "未找到匹配的进程", "No matching processes")}
+                </div>
+              ) : (
+                filteredProcs.map((p) => {
+                  const isSelected =
+                    procPickerMode === "attach" &&
+                    editing != null &&
+                    editing.matchers.process_names.some(
+                      (n) => n.toLowerCase() === p.name.toLowerCase(),
+                    );
+                  return (
+                    <button
+                      key={`${p.pid}-${p.name}`}
+                      type="button"
+                      onClick={() => {
+                        if (procPickerMode === "attach" && editing) {
+                          toggleProcessInEditing(p.name);
+                        } else {
+                          const rule = makeEmptyRule(650);
+                          rule.name = p.name.replace(/\.exe$/i, "");
+                          rule.matchers.process_names = [p.name];
+                          setProcModalOpen(false);
+                          setEditing(rule);
+                        }
+                      }}
+                      className="w-full text-left py-2.5 px-2.5 transition-colors cursor-pointer flex items-center justify-between gap-3 rounded-md"
+                      style={
+                        isSelected
+                          ? {
+                              backgroundColor: "var(--sb-accent-soft)",
+                              border: "1px solid var(--sb-accent-border)",
+                            }
+                          : {
+                              backgroundColor: "transparent",
+                              border: "1px solid transparent",
+                            }
+                      }
+                    >
+                      <div className="min-w-0">
+                        <div className="sb-mono text-[12px] font-medium truncate flex items-center gap-2">
+                          {p.name}
+                          {p.is_foreground && (
+                            <span
+                              className="text-[10px] px-1.5 py-0.5 rounded font-sans"
+                              style={{
+                                backgroundColor: "var(--sb-panel-2)",
+                                color: "var(--sb-accent)",
+                                border: "1px solid var(--sb-accent-border)",
+                              }}
+                            >
+                              {t(lang, "前台", "Foreground")}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] sb-muted truncate">
+                          {p.window_title || p.exe_path}
+                        </div>
+                      </div>
+                      {procPickerMode === "attach" ? (
+                        isSelected ? (
+                          <span
+                            className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0"
+                            style={{ color: "var(--sb-accent)" }}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            {t(lang, "已选中", "Selected")}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] sb-muted shrink-0">
+                            + {t(lang, "添加", "Add")}
+                          </span>
+                        )
+                      ) : (
                         <span
-                          className="text-[10px] px-1.5 py-0.5 rounded font-sans"
-                          style={{
-                            backgroundColor: "var(--sb-accent-soft)",
-                            color: "var(--sb-accent)",
-                          }}
+                          className="text-[11px] font-medium shrink-0"
+                          style={{ color: "var(--sb-accent)" }}
                         >
-                          {t(lang, "前台", "Foreground")}
+                          + {t(lang, "创建规则", "Add")}
                         </span>
                       )}
-                    </div>
-                    <div className="text-[11px] sb-muted truncate">
-                      {p.window_title || p.exe_path}
-                    </div>
-                  </div>
-                  <span
-                    className="text-[11px] font-medium shrink-0"
-                    style={{ color: "var(--sb-accent)" }}
-                  >
-                    + {t(lang, "创建规则", "Add")}
-                  </span>
-                </button>
-              ))}
+                    </button>
+                  );
+                })
+              )}
             </div>
+            {procPickerMode === "attach" && (
+              <div
+                className="flex items-center justify-between pt-3"
+                style={{ borderTop: "1px solid var(--sb-border)" }}
+              >
+                <span className="text-[11.5px] sb-text-2">
+                  {t(
+                    lang,
+                    `已选择 ${editing?.matchers.process_names.length ?? 0} 个进程`,
+                    `${editing?.matchers.process_names.length ?? 0} process(es) selected`,
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setProcModalOpen(false)}
+                  className="sb-btn-primary"
+                >
+                  {t(lang, "完成", "Done")}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1404,7 +1800,7 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
       {/* Auto-detected Game Libraries Modal */}
       {gameModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
           style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
           onClick={() => setGameModalOpen(false)}
         >
@@ -1418,7 +1814,9 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold">
-                {t(lang, "检测到的游戏库目录", "Detected Game Libraries")}
+                {gamePickerMode === "attach"
+                  ? t(lang, "选择要加入的游戏库目录", "Select Game Libraries")
+                  : t(lang, "检测到的游戏库目录", "Detected Game Libraries")}
               </h3>
               <button
                 onClick={() => setGameModalOpen(false)}
@@ -1432,28 +1830,76 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                 {t(lang, "未检测到常见游戏目录", "No common game directories detected")}
               </div>
             ) : (
-              <div className="divide-y divide-[var(--sb-border)]">
-                {gameDirs.map((dir) => (
-                  <button
-                    key={dir}
-                    onClick={() => {
-                      const rule = makeEmptyRule(500);
-                      rule.name = `${dir.split("\\")[1] || "Games"} 批量提速`;
-                      rule.matchers.path_globs = [dir];
-                      setGameModalOpen(false);
-                      setEditing(rule);
-                    }}
-                    className="w-full text-left py-2.5 px-2 hover:bg-[var(--sb-panel-2)] transition-colors cursor-pointer flex items-center justify-between gap-3 rounded"
-                  >
-                    <span className="sb-mono text-[12px] truncate">{dir}</span>
-                    <span
-                      className="text-[11px] font-medium shrink-0"
-                      style={{ color: "var(--sb-accent)" }}
+              <div className="space-y-1">
+                {gameDirs.map((dir) => {
+                  const isSelected =
+                    gamePickerMode === "attach" &&
+                    editing != null &&
+                    editing.matchers.path_globs.some(
+                      (g) => g.toLowerCase() === dir.toLowerCase(),
+                    );
+                  return (
+                    <button
+                      key={dir}
+                      type="button"
+                      onClick={() => {
+                        if (gamePickerMode === "attach" && editing) {
+                          toggleGlobInEditing(dir);
+                        } else {
+                          const rule = makeEmptyRule(500);
+                          rule.name = `${dir.split("\\")[1] || "Games"} 批量提速`;
+                          rule.matchers.path_globs = [dir];
+                          setGameModalOpen(false);
+                          setEditing(rule);
+                        }
+                      }}
+                      className="w-full text-left py-2.5 px-2.5 transition-colors cursor-pointer flex items-center justify-between gap-3 rounded-md"
+                      style={
+                        isSelected
+                          ? {
+                              backgroundColor: "var(--sb-accent-soft)",
+                              border: "1px solid var(--sb-accent-border)",
+                            }
+                          : {
+                              backgroundColor: "transparent",
+                              border: "1px solid transparent",
+                            }
+                      }
                     >
-                      + {t(lang, "导入", "Import")}
-                    </span>
-                  </button>
-                ))}
+                      <span className="sb-mono text-[12px] truncate">{dir}</span>
+                      {gamePickerMode === "attach" && isSelected ? (
+                        <span
+                          className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0"
+                          style={{ color: "var(--sb-accent)" }}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          {t(lang, "已选中", "Selected")}
+                        </span>
+                      ) : (
+                        <span
+                          className="text-[11px] font-medium shrink-0"
+                          style={{ color: "var(--sb-accent)" }}
+                        >
+                          + {gamePickerMode === "attach" ? t(lang, "添加", "Add") : t(lang, "导入", "Import")}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {gamePickerMode === "attach" && (
+              <div
+                className="flex justify-end pt-3"
+                style={{ borderTop: "1px solid var(--sb-border)" }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setGameModalOpen(false)}
+                  className="sb-btn-primary"
+                >
+                  {t(lang, "完成", "Done")}
+                </button>
               </div>
             )}
           </div>

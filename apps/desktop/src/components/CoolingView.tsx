@@ -3,11 +3,13 @@ import { Check, Plus, Save, Trash2 } from "lucide-react";
 import type { AppConfig, CurvePoint, EngineStatus, FanCurve } from "../lib/types";
 import { formatTemp, t } from "../lib/i18n";
 import { SelectField } from "./ui";
+import { GearPresetsEditor } from "./GearPresetsEditor";
 
 interface Props {
   config: AppConfig;
   status: EngineStatus;
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
+  onRefreshStatus?: () => Promise<void>;
 }
 
 const TEMP_MIN = 20;
@@ -47,7 +49,7 @@ const fromY = (y: number) =>
     ) / 25,
   ) * 25;
 
-export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig }) => {
+export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig, onRefreshStatus }) => {
   const lang = config.general.language;
   const tempUnit = config.general.temp_unit;
   const [selectedId, setSelectedId] = useState<string>(config.curves[0]?.id ?? "");
@@ -679,6 +681,14 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig }) =
           </div>
         </section>
       </div>
+
+      {/* Per-Brand & Customizable Gear RPM Presets */}
+      <GearPresetsEditor
+        config={config}
+        status={status}
+        onSaveConfig={onSaveConfig}
+        onSynced={onRefreshStatus}
+      />
     </div>
   );
 };

@@ -1,14 +1,39 @@
 import React, { useEffect, useState } from "react";
-import { Check, Copy, Download, ExternalLink, RefreshCw, Save, Shield, ShieldCheck, Upload } from "lucide-react";
-import type { AppConfig, HardwareSpecs, TransportPreference, UpdateCheckResult } from "../lib/types";
+import {
+  Bluetooth,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  Save,
+  Search,
+  Shield,
+  ShieldCheck,
+  Upload,
+  Usb,
+  X,
+} from "lucide-react";
+import type {
+  AppConfig,
+  DiscoveredCooler,
+  DriverDescriptor,
+  EngineStatus,
+  HardwareSpecs,
+  TransportPreference,
+  UpdateCheckResult,
+} from "../lib/types";
 import { api, isTauri } from "../lib/api";
 import { t } from "../lib/i18n";
 import { SelectField, Switch } from "./ui";
 
 interface Props {
   config: AppConfig;
+  status: EngineStatus;
   specs: HardwareSpecs | null;
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
+  onDeviceConnected: () => Promise<void>;
+  autoScanToken?: number;
   updateResult: UpdateCheckResult | null;
   onUpdateResult: (res: UpdateCheckResult | null) => void;
   isElevated: boolean;
@@ -17,8 +42,11 @@ interface Props {
 
 export const SystemSettingsView: React.FC<Props> = ({
   config,
+  status,
   specs,
   onSaveConfig,
+  onDeviceConnected,
+  autoScanToken = 0,
   updateResult,
   onUpdateResult,
   isElevated,
@@ -33,6 +61,64 @@ export const SystemSettingsView: React.FC<Props> = ({
   const [diagBusy, setDiagBusy] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateErr, setUpdateErr] = useState<string | null>(null);
+
+  const [drivers, setDrivers] = useState<DriverDescriptor[]>([]);
+  const [scanningCoolers, setScanningCoolers] = useState(false);
+  const [scanHasRun, setScanHasRun] = useState(false);
+  const [discovered, setDiscovered] = useState<DiscoveredCooler[]>([]);
+  const [connectingId, setConnectingId] = useState<string | null>(null);
+  const [connectErr, setConnectErr] = useState<string | null>(null);
+  const [copiedFpId, setCopiedFpId] = useState<string | null>(null);
+
+  const handleScanCoolers = async () => {
+    setScanningCoolers(true);
+    setConnectErr(null);
+    try {
+      const list = await api.discoverCoolers(4);
+      setDiscovered(list);
+      setScanHasRun(true);
+    } catch (e) {
+      setConnectErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setScanningCoolers(false);
+    }
+  };
+
+  const handleConnectDiscovered = async (dev: DiscoveredCooler) => {
+    setConnectingId(dev.id);
+    setConnectErr(null);
+    try {
+      await api.connectDevice(dev.id, true);
+      await onDeviceConnected();
+      setDiscovered((prev) =>
+        prev.map((item) => ({ ...item, connected: item.id === dev.id })),
+      );
+    } catch (e) {
+      setConnectErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setConnectingId(null);
+    }
+  };
+
+  const handleCopyFingerprint = async (dev: DiscoveredCooler) => {
+    await navigator.clipboard.writeText(dev.fingerprint_summary);
+    setCopiedFpId(dev.id);
+    setTimeout(() => setCopiedFpId(null), 1800);
+  };
+
+  useEffect(() => {
+    api.listDrivers().then(setDrivers).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (autoScanToken > 0) {
+      void handleScanCoolers();
+      document
+        .getElementById("cooler-discovery-section")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoScanToken]);
 
   const handleCopyDiagnostics = async () => {
     setDiagBusy(true);
@@ -242,6 +328,244 @@ export const SystemSettingsView: React.FC<Props> = ({
         ) : (
           <div className="p-6 text-[12px] sb-muted">{t(lang, "加载中...", "Loading...")}</div>
         )}
+      </section>
+
+      {/* Multi-Brand Cooler Discovery & Driver Registry */}
+      <section id="cooler-discovery-section" className="sb-surface overflow-hidden">
+        <div
+          className="px-4 h-10 flex flex-wrap items-center justify-between gap-2"
+          style={{
+            backgroundColor: "var(--sb-panel-2)",
+            borderBottom: "1px solid var(--sb-border)",
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[11px] font-medium sb-muted">
+              {t(lang, "多品牌散热器连接与设备探测", "Multi-Brand Cooler Discovery")}
+            </span>
+            <span
+              className="text-[10px] px-1.5 h-5 inline-flex items-center rounded shrink-0"
+              style={{
+                backgroundColor: "var(--sb-accent-soft)",
+                color: "var(--sb-accent)",
+                border: "1px solid var(--sb-accent-border)",
+              }}
+            >
+              {t(lang, "仅识别散热器（已屏蔽键鼠/耳机）", "Coolers Only (HID/Audio Blocked)")}
+            </span>
+          </div>
+          <button
+            onClick={handleScanCoolers}
+            disabled={scanningCoolers}
+            className="sb-btn-primary !h-7 !px-3 text-[11px]"
+          >
+            {scanningCoolers ? (
+              <RefreshCw className="w-3 h-3 animate-spin" />
+            ) : (
+              <Search className="w-3 h-3" />
+            )}
+            {scanningCoolers
+              ? t(lang, "扫描中 (约 4 秒)...", "Scanning...")
+              : t(lang, "扫描周边散热器", "Scan Coolers")}
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3">
+          {/* Active Drivers & Preferred Device */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="sb-muted">{t(lang, "已加载协议驱动：", "Drivers: ")}</span>
+              {drivers.map((drv) => (
+                <span
+                  key={drv.id}
+                  title={drv.description}
+                  className="sb-mono text-[10.5px] px-2 h-5 inline-flex items-center rounded sb-text-2"
+                  style={{
+                    backgroundColor: "var(--sb-panel-2)",
+                    border: "1px solid var(--sb-border)",
+                  }}
+                >
+                  {drv.brand} · {drv.id}
+                </span>
+              ))}
+            </div>
+            {config.general.preferred_device_id && (
+              <button
+                onClick={async () => {
+                  const next = {
+                    ...config,
+                    general: { ...config.general, preferred_device_id: null },
+                  };
+                  setDraft(next);
+                  await onSaveConfig(next);
+                }}
+                className="sb-btn-secondary !h-6 !px-2 text-[11px]"
+              >
+                <X className="w-3 h-3" />
+                {t(lang, "清除锁定设备", "Clear Pinned Device")}
+              </button>
+            )}
+          </div>
+
+          {connectErr && (
+            <div
+              className="rounded-md px-3 py-2 text-[12px]"
+              style={{
+                backgroundColor: "var(--sb-danger-soft)",
+                border: "1px solid var(--sb-danger-border)",
+                color: "var(--sb-danger)",
+              }}
+            >
+              {connectErr}
+            </div>
+          )}
+
+          {discovered.length > 0 ? (
+            <div className="divide-y divide-[var(--sb-border)] rounded-md border border-[var(--sb-border)] overflow-hidden">
+              {discovered.map((dev) => {
+                const isActive = dev.connected || status.device.transport?.device_id === dev.id.replace(/^usb:|^ble:id:/, "");
+                const caps = dev.capabilities;
+                return (
+                  <div
+                    key={dev.id}
+                    className="p-3 flex flex-wrap items-center justify-between gap-3"
+                    style={{
+                      backgroundColor: isActive ? "var(--sb-accent-soft)" : "var(--sb-panel)",
+                    }}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {dev.transport_kind === "Usb" ? (
+                          <Usb className="w-3.5 h-3.5 shrink-0 sb-text-2" />
+                        ) : (
+                          <Bluetooth className="w-3.5 h-3.5 shrink-0 sb-text-2" />
+                        )}
+                        <span className="text-[13px] font-medium truncate">{dev.name}</span>
+                        <span
+                          className="text-[10px] px-1.5 h-5 inline-flex items-center rounded sb-text-2"
+                          style={{
+                            backgroundColor: "var(--sb-panel-2)",
+                            border: "1px solid var(--sb-border)",
+                          }}
+                        >
+                          {dev.brand}
+                        </span>
+                        <span
+                          className="text-[10px] px-1.5 h-5 inline-flex items-center rounded font-medium"
+                          style={
+                            dev.supported
+                              ? {
+                                  backgroundColor: "var(--sb-accent-soft)",
+                                  color: "var(--sb-accent)",
+                                  border: "1px solid var(--sb-accent-border)",
+                                }
+                              : {
+                                  backgroundColor: "var(--sb-warn-soft)",
+                                  color: "var(--sb-warn)",
+                                  border: "1px solid var(--sb-warn-border)",
+                                }
+                          }
+                        >
+                          {dev.supported
+                            ? t(lang, "已支持", "Supported")
+                            : t(lang, "待适配候选", "Candidate")}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] sb-mono sb-muted">
+                        <span>{dev.transport_kind === "Usb" ? "USB HID" : "BLE"}</span>
+                        {dev.usb_vid != null && dev.usb_pid != null && (
+                          <span>
+                            VID 0x{dev.usb_vid.toString(16).toUpperCase().padStart(4, "0")} · PID 0x
+                            {dev.usb_pid.toString(16).toUpperCase().padStart(4, "0")}
+                          </span>
+                        )}
+                        {dev.usb_usage_page != null && (
+                          <span>UP 0x{dev.usb_usage_page.toString(16).toUpperCase()}</span>
+                        )}
+                        {dev.manufacturer && <span>{dev.manufacturer}</span>}
+                        {dev.rssi != null && <span>{dev.rssi} dBm</span>}
+                        {caps && (
+                          <span className="font-sans sb-text-2">
+                            {[
+                              t(lang, "调速", "PWM"),
+                              caps.supports_rpm_readback ? t(lang, "测速", "RPM") : null,
+                              caps.supports_rgb ? "RGB" : null,
+                              caps.supports_lcd ? "LCD" : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" / ")}
+                          </span>
+                        )}
+                      </div>
+                      {!dev.supported && dev.service_uuids.length > 0 && (
+                        <div className="text-[10.5px] sb-mono sb-muted truncate max-w-[680px]">
+                          UUID: {dev.service_uuids.join(", ")}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {dev.supported ? (
+                        isActive ? (
+                          <span
+                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-[11px] font-medium"
+                            style={{
+                              backgroundColor: "var(--sb-panel)",
+                              color: "var(--sb-accent)",
+                              border: "1px solid var(--sb-accent-border)",
+                            }}
+                          >
+                            <Check className="w-3 h-3" />
+                            {t(lang, "已连接", "Connected")}
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => handleConnectDiscovered(dev)}
+                            disabled={connectingId === dev.id}
+                            className="sb-btn-primary !h-7 !px-3 text-[11px]"
+                          >
+                            {connectingId === dev.id
+                              ? t(lang, "连接中...", "Connecting...")
+                              : t(lang, "连接此设备", "Connect")}
+                          </button>
+                        )
+                      ) : (
+                        <button
+                          onClick={() => handleCopyFingerprint(dev)}
+                          className="sb-btn-secondary !h-7 !px-2.5 text-[11px]"
+                        >
+                          {copiedFpId === dev.id ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          {copiedFpId === dev.id
+                            ? t(lang, "已复制", "Copied")
+                            : t(lang, "复制设备指纹", "Copy Fingerprint")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="sb-inset p-3.5 text-[12px] sb-muted leading-relaxed">
+              {scanHasRun
+                ? t(
+                    lang,
+                    "未发现新的智能散热器。已自动屏蔽所有鼠标、键盘、手柄与耳机。说明：仅通过 5V USB 供电、无数据芯片或蓝牙功能的普通散热底座不会被 Windows 系统识别。",
+                    "No smart coolers discovered. Mice, keyboards, gamepads, and headsets are strictly filtered out. Note: USB power-only cooling pads without data or Bluetooth chips cannot be detected by Windows.",
+                  )
+                : t(
+                    lang,
+                    "点击「扫描周边散热器」自动查找已接入的 USB HID 与 BLE 智能散热器；对于尚未内置协议的其他品牌散热器，可在此一键复制设备指纹以便适配。",
+                    "Click Scan Coolers to detect connected USB HID and BLE smart coolers. Unrecognized cooler brands expose a copyable fingerprint for adding drivers.",
+                  )}
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Preferences */}

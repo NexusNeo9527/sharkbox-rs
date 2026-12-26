@@ -23,8 +23,10 @@ use windows::Storage::Streams::{DataReader, DataWriter};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 use crate::{
-    BleDeviceInfo, CharacteristicInfo, CoolerModel, CoolerTransport, RawPacket, TransportError,
-    TransportInfo, TransportKind, CHAR_UUID_AE04, CHAR_UUID_AE10, SERVICE_UUID_AE30,
+    has_cooler_keyword, has_non_cooler_keyword, is_blocked_ble_service, is_cooler_candidate_ble,
+    BleDeviceInfo, CharacteristicInfo, CoolerModel, CoolerTransport, DriverRegistry, RawPacket,
+    TransportError, TransportInfo, TransportKind, CHAR_UUID_AE04, CHAR_UUID_AE10,
+    SERVICE_UUID_AE30,
 };
 
 fn uuid_from_16bit(short: u16) -> GUID {
@@ -155,6 +157,29 @@ fn open_ble_device(device_id: &str) -> Result<BluetoothLEDevice, TransportError>
     }
 }
 
+fn query_cached_service_uuids(ble: &BluetoothLEDevice) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(op) = ble.GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Cached) {
+        if let Ok(res) = op.get() {
+            if res.Status().ok() == Some(GattCommunicationStatus::Success) {
+                if let Ok(list) = res.Services() {
+                    for i in 0..list.Size().unwrap_or(0) {
+                        if let Ok(svc) = list.GetAt(i) {
+                            if let Ok(g) = svc.Uuid() {
+                                let u = format_guid(&g).to_ascii_lowercase();
+                                if !out.contains(&u) {
+                                    out.push(u);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Discovers paired BLE devices via Windows AQS selector (works even for
 /// already-connected devices that are no longer advertising).
 pub async fn discover_paired_devices(
@@ -176,11 +201,16 @@ pub async fn discover_paired_devices(
                 .and_then(|p| p.IsPaired())
                 .unwrap_or(true);
 
-            if !include_all && !is_blackshark_cooler(&name) {
-                continue;
+            if !include_all {
+                if has_non_cooler_keyword(&name) {
+                    continue;
+                }
+                if !is_blackshark_cooler(&name) && !has_cooler_keyword(&name) {
+                    continue;
+                }
             }
 
-            let (is_connected, bluetooth_address) = match open_ble_device(&id) {
+            let (is_connected, bluetooth_address, service_uuids) = match open_ble_device(&id) {
                 Ok(ble) => {
                     let conn = ble
                         .ConnectionStatus()
@@ -190,10 +220,15 @@ pub async fn discover_paired_devices(
                         .BluetoothAddress()
                         .ok()
                         .or_else(|| parse_ble_address_from_id(&id));
-                    (conn, addr)
+                    let svcs = query_cached_service_uuids(&ble);
+                    (conn, addr, svcs)
                 }
-                Err(_) => (None, parse_ble_address_from_id(&id)),
+                Err(_) => (None, parse_ble_address_from_id(&id), Vec::new()),
             };
+
+            if !include_all && service_uuids.iter().any(|u| is_blocked_ble_service(u)) {
+                continue;
+            }
 
             out.push(BleDeviceInfo {
                 id,
@@ -203,6 +238,7 @@ pub async fn discover_paired_devices(
                 bluetooth_address,
                 address_type: None,
                 rssi: None,
+                service_uuids,
             });
         }
         Ok(out)
@@ -210,12 +246,24 @@ pub async fn discover_paired_devices(
     .await?
 }
 
+/// Best-effort lookup of cached GATT service UUIDs for a BLE address.
+pub async fn probe_ble_services_by_addr(addr: u64, addr_type: Option<u8>) -> Vec<String> {
+    tokio::task::spawn_blocking(move || {
+        ensure_com_mta();
+        open_ble_device_by_addr(addr, addr_type)
+            .map(|ble| query_cached_service_uuids(&ble))
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 #[derive(Default)]
 struct AdvEntry {
     name: String,
     addr_type: Option<u8>,
     rssi: Option<i16>,
-    has_ae30: bool,
+    service_uuids: Vec<String>,
 }
 
 /// Actively scans BLE advertisements for `scan_secs` seconds and merges scan
@@ -229,7 +277,6 @@ pub async fn scan_advertisements(
         let watcher = BluetoothLEAdvertisementWatcher::new()?;
         watcher.SetScanningMode(BluetoothLEScanningMode::Active)?;
 
-        let ae30 = service_uuid_ae30();
         let seen: Arc<Mutex<HashMap<u64, AdvEntry>>> = Arc::new(Mutex::new(HashMap::new()));
         let seen_cb = Arc::clone(&seen);
 
@@ -243,14 +290,12 @@ pub async fn scan_advertisements(
                 let rssi = args.RawSignalStrengthInDBm().ok();
                 let adv = args.Advertisement()?;
                 let local_name = adv.LocalName().ok().map(|s| s.to_string()).unwrap_or_default();
-                let mut has_ae30 = false;
+                let mut found_uuids = Vec::new();
                 if let Ok(uuids) = adv.ServiceUuids() {
                     let n = uuids.Size().unwrap_or(0);
                     for i in 0..n {
                         if let Ok(u) = uuids.GetAt(i) {
-                            if u == ae30 {
-                                has_ae30 = true;
-                            }
+                            found_uuids.push(format_guid(&u).to_ascii_lowercase());
                         }
                     }
                 }
@@ -266,8 +311,10 @@ pub async fn scan_advertisements(
                     if rssi.is_some() {
                         entry.rssi = rssi;
                     }
-                    if has_ae30 {
-                        entry.has_ae30 = true;
+                    for u in found_uuids {
+                        if !entry.service_uuids.contains(&u) {
+                            entry.service_uuids.push(u);
+                        }
                     }
                 }
             }
@@ -280,26 +327,33 @@ pub async fn scan_advertisements(
         let _ = watcher.Stop();
         let _ = watcher.RemoveReceived(token);
 
+        let registry = DriverRegistry::default();
         let map = seen.lock().unwrap();
         let mut out: Vec<BleDeviceInfo> = map
             .iter()
-            .filter(|(_, e)| include_all || e.has_ae30 || is_blackshark_cooler(&e.name))
-            .map(|(&addr, e)| BleDeviceInfo {
-                id: format!("addr:{addr:012X}"),
-                name: if e.name.is_empty() {
-                    if e.has_ae30 {
-                        "<AE30 device>".to_string()
-                    } else {
+            .filter_map(|(&addr, e)| {
+                let info = BleDeviceInfo {
+                    id: format!("addr:{addr:012X}"),
+                    name: if e.name.is_empty() {
                         "<unnamed>".to_string()
-                    }
+                    } else {
+                        e.name.clone()
+                    },
+                    is_paired: false,
+                    is_connected: None,
+                    bluetooth_address: Some(addr),
+                    address_type: e.addr_type,
+                    rssi: e.rssi,
+                    service_uuids: e.service_uuids.clone(),
+                };
+                if include_all
+                    || registry.match_ble(&info).is_some()
+                    || is_cooler_candidate_ble(&info.name, &info.service_uuids)
+                {
+                    Some(info)
                 } else {
-                    e.name.clone()
-                },
-                is_paired: false,
-                is_connected: None,
-                bluetooth_address: Some(addr),
-                address_type: e.addr_type,
-                rssi: e.rssi,
+                    None
+                }
             })
             .collect();
         out.sort_by(|a, b| b.rssi.cmp(&a.rssi));
@@ -584,12 +638,32 @@ impl WinRtBleTransport {
             )));
         }
 
-        let model = CoolerModel::from_name(&device_name);
+        let registry = DriverRegistry::default();
+        let probe_ble = BleDeviceInfo {
+            id: device_id.clone(),
+            name: device_name.clone(),
+            is_paired: true,
+            is_connected: Some(true),
+            bluetooth_address: device.BluetoothAddress().ok().or_else(|| parse_ble_address_from_id(&device_id)),
+            address_type: None,
+            rssi: None,
+            service_uuids: vec![SERVICE_UUID_AE30.to_string()],
+        };
+        let (driver_id, brand, model) = match registry.match_ble(&probe_ble) {
+            Some((desc, matched_model, _)) => (Some(desc.id), Some(desc.brand), matched_model),
+            None => {
+                let m = CoolerModel::from_name(&device_name);
+                let inferred = registry.infer_brand_from_text(&device_name);
+                (None, if inferred == "Unknown" { None } else { Some(inferred) }, m)
+            }
+        };
         let info = TransportInfo {
             device_name,
             device_id,
             kind: TransportKind::Ble,
             model,
+            driver_id,
+            brand,
             service_uuid: SERVICE_UUID_AE30.to_string(),
             tx_char_uuid,
             tx_write_option: tx_write_opt_name.to_string(),
@@ -637,47 +711,46 @@ impl WinRtBleTransport {
     pub async fn connect_first_cooler(
         preferred_model: Option<CoolerModel>,
     ) -> Result<Self, TransportError> {
-        let model_matches = |name: &str| {
-            let m = CoolerModel::from_name(name);
-            match preferred_model {
-                Some(pref) => m == pref,
-                None => matches!(m, CoolerModel::Brb02 | CoolerModel::Brb03) || is_blackshark_cooler(name),
-            }
+        let registry = DriverRegistry::default();
+        let rank_ble = |d: &BleDeviceInfo| -> Option<u8> {
+            let (desc, m, _) = registry.match_ble(d)?;
+            let pref_rank = match preferred_model {
+                Some(pref) if m == pref => 0u8,
+                Some(_) => 2u8,
+                None => 0u8,
+            };
+            let drv_rank = if desc.id == "blackshark-a5" { 0u8 } else { 1u8 };
+            Some(pref_rank + drv_rank)
         };
 
-        // 1. Try any currently connected paired cooler first
+        // 1. Try any currently connected paired cooler matched by DriverRegistry first
         let paired = discover_paired_devices(false).await?;
-        for d in paired
+        let mut connected_candidates: Vec<(u8, &BleDeviceInfo)> = paired
             .iter()
-            .filter(|d| d.is_connected == Some(true) && model_matches(&d.name))
-        {
-            info!(name = %d.name, id = %d.id, "attempting connected paired Black Shark cooler");
+            .filter(|d| d.is_connected == Some(true))
+            .filter_map(|d| rank_ble(d).map(|r| (r, d)))
+            .collect();
+        connected_candidates.sort_by_key(|(r, _)| *r);
+        for (_, d) in connected_candidates {
+            info!(name = %d.name, id = %d.id, "attempting connected paired cooler");
             if let Ok(t) = Self::connect_by_id(d.id.clone()).await {
                 return Ok(t);
-            }
-        }
-        // Fallback to any connected Black Shark cooler if preferred wasn't found
-        if preferred_model.is_some() {
-            for d in paired
-                .iter()
-                .filter(|d| d.is_connected == Some(true) && is_blackshark_cooler(&d.name))
-            {
-                info!(name = %d.name, id = %d.id, "attempting fallback connected paired cooler");
-                if let Ok(t) = Self::connect_by_id(d.id.clone()).await {
-                    return Ok(t);
-                }
             }
         }
 
         // 2. Active BLE advertisement scan fallback
         info!("no live connected paired cooler, scanning BLE advertisements...");
         let advs = scan_advertisements(5, false).await?;
-        let target = advs
+        let mut adv_candidates: Vec<(u8, &BleDeviceInfo)> = advs
             .iter()
-            .find(|d| model_matches(&d.name))
-            .or_else(|| advs.first())
+            .filter_map(|d| rank_ble(d).map(|r| (r, d)))
+            .collect();
+        adv_candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.rssi.cmp(&a.1.rssi)));
+        let target = adv_candidates
+            .first()
+            .map(|(_, d)| *d)
             .ok_or_else(|| {
-                TransportError::DeviceNotFound("BS BRB02 Cooler Pro / BS BRB03 Cooler".into())
+                TransportError::DeviceNotFound("No supported BLE cooler found".into())
             })?;
         let addr = target
             .bluetooth_address

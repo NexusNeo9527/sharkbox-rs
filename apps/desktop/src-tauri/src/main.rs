@@ -12,7 +12,7 @@ use bs_engine::{
 };
 use bs_protocol::{DecorativeLightConfig, GearLightConfig, RgbEffectConfig};
 use bs_telemetry::{HardwareSpecs, RunningProcess};
-use bs_transport::StopResult;
+use bs_transport::{DiscoveredCooler, DriverDescriptor, GearPreset, StopResult};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -284,6 +284,36 @@ async fn apply_override(
 async fn reconnect_device(engine: State<'_, EngineHandle>) -> Result<OkResponse, String> {
     engine.try_connect().await?;
     Ok(OkResponse { ok: true })
+}
+
+#[tauri::command]
+async fn list_drivers(engine: State<'_, EngineHandle>) -> Result<Vec<DriverDescriptor>, String> {
+    Ok(engine.list_drivers())
+}
+
+#[tauri::command]
+async fn discover_coolers(
+    engine: State<'_, EngineHandle>,
+    scan_secs: Option<u64>,
+) -> Result<Vec<DiscoveredCooler>, String> {
+    Ok(engine.discover_coolers(scan_secs.unwrap_or(4)).await)
+}
+
+#[tauri::command]
+async fn connect_device(
+    engine: State<'_, EngineHandle>,
+    device_id: String,
+    save_preference: Option<bool>,
+) -> Result<OkResponse, String> {
+    engine
+        .connect_device(device_id, save_preference.unwrap_or(true))
+        .await?;
+    Ok(OkResponse { ok: true })
+}
+
+#[tauri::command]
+async fn sync_device_gears(engine: State<'_, EngineHandle>) -> Result<Vec<GearPreset>, String> {
+    engine.sync_device_gears().await
 }
 
 #[tauri::command]
@@ -570,15 +600,32 @@ fn main() {
             }
             let tray = tray_builder.build(app)?;
 
-            // Dynamic tray tooltip updater (every 2s).
+            // Dynamic tray tooltip & gear RPM menu updater (every 2s).
+            let gear_items = [g1_i.clone(), g2_i.clone(), g3_i.clone(), g4_i.clone()];
             tauri::async_runtime::spawn(async move {
                 let mut last_tip = String::new();
+                let mut last_gears: Vec<(u8, u16)> = Vec::new();
                 loop {
                     let st = engine_tooltip.status().await;
                     let tip = format_tray_tooltip(&st);
                     if tip != last_tip {
                         let _ = tray.set_tooltip(Some(&tip));
                         last_tip = tip;
+                    }
+                    let cur_gears: Vec<(u8, u16)> =
+                        st.effective_gears.iter().map(|g| (g.gear, g.rpm)).collect();
+                    if !cur_gears.is_empty() && cur_gears != last_gears {
+                        for g in &st.effective_gears {
+                            if let Some(item) =
+                                gear_items.get((g.gear.saturating_sub(1)) as usize)
+                            {
+                                let _ = item.set_text(format!(
+                                    "{}档 {} ({} RPM)",
+                                    g.gear, g.label_zh, g.rpm
+                                ));
+                            }
+                        }
+                        last_gears = cur_gears;
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
@@ -607,6 +654,10 @@ fn main() {
             simulate_rules,
             apply_override,
             reconnect_device,
+            list_drivers,
+            discover_coolers,
+            connect_device,
+            sync_device_gears,
             stop_conflicts,
             set_rgb_direct,
             set_decorative_light,

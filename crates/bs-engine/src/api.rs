@@ -1,10 +1,10 @@
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bs_protocol::{DecorativeLightConfig, GearLightConfig, RgbEffectConfig};
 use bs_telemetry::{HardwareSpecs, RunningProcess};
-use bs_transport::StopResult;
+use bs_transport::{DiscoveredCooler, DriverDescriptor, StopResult};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tower_http::cors::{Any, CorsLayer};
@@ -31,6 +31,10 @@ pub fn build_router(handle: EngineHandle) -> Router {
         .route("/api/simulate", post(post_simulate))
         .route("/api/override", post(post_override))
         .route("/api/device/reconnect", post(post_reconnect))
+        .route("/api/drivers", get(get_drivers))
+        .route("/api/devices/discover", get(get_discover_devices))
+        .route("/api/devices/connect", post(post_connect_device))
+        .route("/api/device/sync-gears", post(post_sync_gears))
         .route("/api/device/rgb", post(post_rgb))
         .route("/api/device/decorative-light", post(post_decorative_light))
         .route("/api/device/gear-light", post(post_gear_light))
@@ -104,6 +108,47 @@ async fn post_reconnect(
     h.try_connect()
         .await
         .map(|s| Json(json!({ "ok": true, "device": s })))
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": e }))))
+}
+
+async fn get_drivers(State(h): State<EngineHandle>) -> Json<Vec<DriverDescriptor>> {
+    Json(h.list_drivers())
+}
+
+#[derive(Deserialize)]
+struct DiscoverQuery {
+    scan_secs: Option<u64>,
+}
+
+async fn get_discover_devices(
+    State(h): State<EngineHandle>,
+    Query(q): Query<DiscoverQuery>,
+) -> Json<Vec<DiscoveredCooler>> {
+    Json(h.discover_coolers(q.scan_secs.unwrap_or(4)).await)
+}
+
+#[derive(Deserialize)]
+struct ConnectDeviceReq {
+    device_id: String,
+    save_preference: Option<bool>,
+}
+
+async fn post_connect_device(
+    State(h): State<EngineHandle>,
+    Json(req): Json<ConnectDeviceReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    h.connect_device(req.device_id, req.save_preference.unwrap_or(true))
+        .await
+        .map(|s| Json(json!({ "ok": true, "device": s })))
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": e }))))
+}
+
+async fn post_sync_gears(
+    State(h): State<EngineHandle>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    h.sync_device_gears()
+        .await
+        .map(|gears| Json(json!({ "ok": true, "gears": gears })))
         .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": e }))))
 }
 

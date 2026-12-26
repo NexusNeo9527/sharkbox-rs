@@ -420,6 +420,23 @@ export const LightingScreenView: React.FC<Props> = ({
             </div>
           </div>
 
+          {status.device.connected && status.device.capabilities && !status.device.capabilities.supports_rgb && (
+            <div
+              className="rounded-md px-3 py-2 text-[12px]"
+              style={{
+                backgroundColor: "var(--sb-warn-soft)",
+                border: "1px solid var(--sb-warn-border)",
+                color: "var(--sb-warn)",
+              }}
+            >
+              {t(
+                lang,
+                "当前连接的散热器型号暂不支持 RGB 灯效控制。",
+                "The connected cooler does not support RGB lighting control.",
+              )}
+            </div>
+          )}
+
           {/* Mode selector */}
           <div className="space-y-2">
             <span className="text-[11px] font-medium sb-text-2 block">
@@ -643,6 +660,23 @@ export const LightingScreenView: React.FC<Props> = ({
                 />
               </div>
             </div>
+
+            {status.device.connected && status.device.capabilities && !status.device.capabilities.supports_lcd && (
+              <div
+                className="rounded-md px-3 py-2 text-[12px]"
+                style={{
+                  backgroundColor: "var(--sb-warn-soft)",
+                  border: "1px solid var(--sb-warn-border)",
+                  color: "var(--sb-warn)",
+                }}
+              >
+                {t(
+                  lang,
+                  "当前连接的散热器型号不支持 LCD 屏幕显示控制，已自动跳过屏幕指令下发。",
+                  "The connected cooler does not support LCD display control; LCD commands are skipped automatically.",
+                )}
+              </div>
+            )}
 
             {/* Matte hardware 428x142 LCD bezel preview */}
             <div

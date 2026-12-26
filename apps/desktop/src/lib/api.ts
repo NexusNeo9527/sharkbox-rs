@@ -137,4 +137,9 @@ export const api = {
       window.open(url, "_blank", "noopener,noreferrer");
     }
   },
+
+  restartAsAdmin: (): Promise<{ ok: boolean }> =>
+    isTauri()
+      ? invoke("restart_as_admin")
+      : Promise.reject(new Error("Desktop app only")),
 };

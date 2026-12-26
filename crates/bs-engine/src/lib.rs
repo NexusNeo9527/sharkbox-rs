@@ -14,7 +14,7 @@ pub use rules::{
     RuleMatcher, RuleTraceItem, SimulationInput, SwitchEvent, TimeWindow,
 };
 pub use runtime::{
-    set_launch_on_startup, EngineHandle, EngineStatus, LcdLayoutRequest, LcdWallpaperRequest,
-    OverrideRequest, WallpaperUploadState,
+    is_process_elevated, relaunch_as_admin, set_launch_on_startup, EngineHandle, EngineStatus,
+    LcdLayoutRequest, LcdWallpaperRequest, OverrideRequest, WallpaperUploadState,
 };
 pub use updater::{check_github_latest_release, decode_base64, is_newer_version, UpdateCheckResult};

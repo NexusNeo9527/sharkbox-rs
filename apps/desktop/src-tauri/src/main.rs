@@ -161,6 +161,23 @@ fn open_external_url(url: String) -> Result<OkResponse, String> {
     Ok(OkResponse { ok: true })
 }
 
+#[tauri::command]
+async fn restart_as_admin(
+    app: tauri::AppHandle,
+    engine: State<'_, EngineHandle>,
+) -> Result<OkResponse, String> {
+    tokio::task::spawn_blocking(bs_engine::relaunch_as_admin)
+        .await
+        .map_err(|e| e.to_string())??;
+    engine.disconnect_device().await;
+    let app_exit = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        app_exit.exit(0);
+    });
+    Ok(OkResponse { ok: true })
+}
+
 fn quick_gear_override(handle: &EngineHandle, gear: Option<u8>) {
     let h = handle.clone();
     tauri::async_runtime::spawn(async move {
@@ -303,6 +320,7 @@ fn main() {
             upload_lcd_wallpaper,
             check_for_updates,
             open_external_url,
+            restart_as_admin,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SharkBox RS");

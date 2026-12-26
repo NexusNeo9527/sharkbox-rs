@@ -8,8 +8,8 @@ use bs_protocol::{
     LCD_SCREEN_HEIGHT, LCD_SCREEN_WIDTH, LONG_FRAME_MAX_CHUNK,
 };
 use bs_telemetry::{
-    scan_game_directories, AudioSpectrumMonitor, HardwareSpecs, ProcessMonitor, RunningProcess,
-    TelemetryCollector, TelemetrySnapshot,
+    scan_game_directories, AudioSpectrumMonitor, HardwareSpecs, PowerStatus, ProcessMonitor,
+    RunningProcess, TelemetryCollector, TelemetrySnapshot,
 };
 use bs_transport::{
     detect_official_conflicts, stop_official_conflicts, ConflictingProcess, CoolerClient,
@@ -18,13 +18,21 @@ use bs_transport::{
 };
 use chrono::{Local, Timelike};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{mpsc, Mutex, Notify, RwLock};
 use tracing::{debug, info, warn};
-use windows::core::{w, HSTRING};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
     KEY_SET_VALUE, REG_SZ,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const STARTUP_TASK_NAME: &str = "SharkBoxRS";
 
 use crate::config::{AppConfig, ConfigError, LcdSlotConfig};
 use crate::curve::CurveEvaluator;
@@ -41,9 +49,69 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-pub fn set_launch_on_startup(enabled: bool) -> Result<(), String> {
+/// Returns `true` if the current process holds an elevated Administrator token.
+pub fn is_process_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elev as *mut _ as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+
+/// Launches a new instance of the current executable with UAC elevation (`runas`).
+/// Returns `Err` if the user cancels the UAC prompt or launch fails.
+pub fn relaunch_as_admin() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe_str = format!("\"{}\"", exe.to_string_lossy());
+    let exe_w = HSTRING::from(exe.as_os_str());
+    let ret = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            w!("runas"),
+            &exe_w,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (ret.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err("管理员授权已取消或启动失败".into())
+    }
+}
+
+fn delete_run_registry_entry() {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .is_ok()
+        {
+            let _ = RegDeleteValueW(hkey, w!("SharkBoxRS"));
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
+
+fn write_run_registry_entry(exe_str: &str) -> Result<(), String> {
     unsafe {
         let mut hkey = HKEY::default();
         let st = RegOpenKeyExW(
@@ -56,18 +124,67 @@ pub fn set_launch_on_startup(enabled: bool) -> Result<(), String> {
         if st.is_err() {
             return Err(format!("RegOpenKeyExW failed: {st:?}"));
         }
-        let res = if enabled {
-            let wide: Vec<u16> = HSTRING::from(exe_str).as_wide().iter().copied().chain(std::iter::once(0)).collect();
-            let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
-            RegSetValueExW(hkey, w!("SharkBoxRS"), 0, REG_SZ, Some(bytes))
-        } else {
-            RegDeleteValueW(hkey, w!("SharkBoxRS"))
-        };
+        let wide: Vec<u16> = HSTRING::from(exe_str)
+            .as_wide()
+            .iter()
+            .copied()
+            .chain(std::iter::once(0))
+            .collect();
+        let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+        let res = RegSetValueExW(hkey, w!("SharkBoxRS"), 0, REG_SZ, Some(bytes));
         let _ = RegCloseKey(hkey);
-        if res.is_err() && enabled {
+        if res.is_err() {
             return Err(format!("RegSetValueExW failed: {res:?}"));
         }
         Ok(())
+    }
+}
+
+fn run_schtasks(args: &[&str]) -> Result<std::process::Output, String> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("schtasks.exe")
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("无法执行 schtasks.exe: {e}"))
+}
+
+pub fn set_launch_on_startup(enabled: bool, as_admin: bool) -> Result<(), String> {
+    if !enabled {
+        delete_run_registry_entry();
+        let _ = run_schtasks(&["/Delete", "/TN", STARTUP_TASK_NAME, "/F"]);
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_str = format!("\"{}\"", exe.to_string_lossy());
+
+    if as_admin {
+        let out = run_schtasks(&[
+            "/Create",
+            "/TN",
+            STARTUP_TASK_NAME,
+            "/TR",
+            &exe_str,
+            "/SC",
+            "ONLOGON",
+            "/RL",
+            "HIGHEST",
+            "/F",
+        ])?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "创建管理员开机计划任务失败（请先以管理员身份运行）".into()
+            } else {
+                format!("创建管理员开机计划任务失败: {stderr}")
+            });
+        }
+        delete_run_registry_entry();
+        Ok(())
+    } else {
+        let _ = run_schtasks(&["/Delete", "/TN", STARTUP_TASK_NAME, "/F"]);
+        write_run_registry_entry(&exe_str)
     }
 }
 
@@ -94,6 +211,8 @@ pub struct EngineStatus {
     pub audio_level: u8,
     #[serde(default)]
     pub wallpaper_upload: WallpaperUploadState,
+    #[serde(default)]
+    pub is_elevated: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -118,12 +237,26 @@ pub struct LcdWallpaperRequest {
     pub slot: Option<u8>,
 }
 
+#[derive(Debug, Clone, Default)]
+struct DesiredDeviceState {
+    target_rpm: Option<u16>,
+    rgb_switch: Option<bool>,
+    rgb_effect: Option<RgbEffectConfig>,
+    lcd_switch: Option<bool>,
+}
+
 #[derive(Clone)]
 pub struct EngineHandle {
     config_path: PathBuf,
     config: Arc<RwLock<AppConfig>>,
+    lhm_url_shared: Arc<std::sync::Mutex<Option<String>>>,
     client: Arc<RwLock<Option<Arc<CoolerClient>>>>,
     status: Arc<RwLock<EngineStatus>>,
+    eval_lock: Arc<Mutex<()>>,
+    latest_telemetry: Arc<RwLock<Option<TelemetrySnapshot>>>,
+    latest_processes: Arc<RwLock<Vec<RunningProcess>>>,
+    desired: Arc<RwLock<DesiredDeviceState>>,
+    device_notify: Arc<Notify>,
     rule_engine: Arc<Mutex<RuleEngine>>,
     curve_eval: Arc<Mutex<CurveEvaluator>>,
     specs: Arc<RwLock<Option<HardwareSpecs>>>,
@@ -140,6 +273,7 @@ pub struct EngineHandle {
 impl EngineHandle {
     pub fn new(config_path: PathBuf) -> Self {
         let config = AppConfig::load_or_default(&config_path);
+        let lhm_url = config.general.lhm_url.clone();
         let initial_status = EngineStatus {
             timestamp_ms: now_ms(),
             device: DeviceSnapshot::default(),
@@ -151,12 +285,19 @@ impl EngineHandle {
             history: Vec::new(),
             audio_level: 0,
             wallpaper_upload: WallpaperUploadState::default(),
+            is_elevated: is_process_elevated(),
         };
         Self {
             config_path,
             config: Arc::new(RwLock::new(config)),
+            lhm_url_shared: Arc::new(std::sync::Mutex::new(lhm_url)),
             client: Arc::new(RwLock::new(None)),
             status: Arc::new(RwLock::new(initial_status)),
+            eval_lock: Arc::new(Mutex::new(())),
+            latest_telemetry: Arc::new(RwLock::new(None)),
+            latest_processes: Arc::new(RwLock::new(Vec::new())),
+            desired: Arc::new(RwLock::new(DesiredDeviceState::default())),
+            device_notify: Arc::new(Notify::new()),
             rule_engine: Arc::new(Mutex::new(RuleEngine::new())),
             curve_eval: Arc::new(Mutex::new(CurveEvaluator::new())),
             specs: Arc::new(RwLock::new(None)),
@@ -171,22 +312,151 @@ impl EngineHandle {
         }
     }
 
-    pub fn spawn_background(self) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move {
-            let lhm_url = self.config.read().await.general.lhm_url.clone();
-            let mut collector = TelemetryCollector::new(lhm_url);
-            let mut proc_mon = ProcessMonitor::new();
-            let specs = collector.hardware_specs();
-            *self.specs.write().await = Some(specs);
+    /// Fast, non-blocking rule & curve evaluation using the latest cached telemetry/processes.
+    /// Updates `desired`, refreshes `status` immediately, and wakes the device-sync task.
+    async fn evaluate_now(&self) {
+        let _guard = self.eval_lock.lock().await;
+        let tick_ms = now_ms();
+        let cfg = self.config.read().await.clone();
+        let tel_opt = self.latest_telemetry.read().await.clone();
+        let procs = self.latest_processes.read().await.clone();
 
+        let (power, cpu_temp_c, gpu_temp_c) = if let Some(ref tel) = tel_opt {
+            (tel.power.clone(), tel.cpu_temp_c, tel.gpu_temp_c)
+        } else {
+            (
+                PowerStatus {
+                    on_ac: true,
+                    battery_pct: None,
+                },
+                None,
+                None,
+            )
+        };
+
+        let ctx = EvalContext::now_with(procs, power, cpu_temp_c, gpu_temp_c);
+        let (eval, history) = {
+            let mut eng = self.rule_engine.lock().await;
+            let res = eng.evaluate(&ctx, &cfg, tick_ms);
+            (res, eng.history())
+        };
+
+        let (mut target_rpm, curve_temp) = match &eval.resolved_action.cooling {
+            Some(CoolingAction::FanOff) => (Some(0u16), None),
+            Some(CoolingAction::Gear(g)) => (Some(CoolingAction::gear_to_rpm(*g)), None),
+            Some(CoolingAction::FixedRpm(rpm)) => (Some(*rpm), None),
+            Some(CoolingAction::Curve(id)) => {
+                if let Some(curve) = cfg.curves.iter().find(|c| &c.id == id) {
+                    let (rpm, t) = self
+                        .curve_eval
+                        .lock()
+                        .await
+                        .evaluate(curve, cpu_temp_c, gpu_temp_c, tick_ms);
+                    (Some(rpm), t)
+                } else {
+                    (Some(1600), None)
+                }
+            }
+            None => (None, None),
+        };
+
+        if let (Some(rpm), Some(cap)) = (target_rpm, eval.resolved_action.max_rpm_cap) {
+            target_rpm = Some(rpm.min(cap));
+        }
+
+        let desired = DesiredDeviceState {
+            target_rpm,
+            rgb_switch: eval.resolved_action.rgb_switch,
+            rgb_effect: eval.resolved_action.rgb_effect.clone(),
+            lcd_switch: eval.resolved_action.lcd_switch,
+        };
+        *self.desired.write().await = desired;
+
+        let live_dev = if let Some(client) = self.client.read().await.clone() {
+            Some(client.snapshot_state().await)
+        } else {
+            None
+        };
+
+        {
+            let mut st = self.status.write().await;
+            st.timestamp_ms = tick_ms;
+            if let Some(dev) = live_dev {
+                st.device = dev;
+            }
+            if tel_opt.is_some() {
+                st.telemetry = tel_opt;
+            }
+            st.evaluation = Some(eval);
+            st.target_rpm = target_rpm;
+            st.active_curve_temp_c = curve_temp;
+            st.history = history;
+        }
+
+        self.device_notify.notify_one();
+    }
+
+    pub fn spawn_background(self) -> tokio::task::JoinHandle<()> {
+        // 1. Dedicated blocking OS thread for telemetry, process enumeration & conflict scans.
+        //    Keeps TelemetryCollector/ProcessMonitor local (preserves CPU/net deltas and never blocks Tokio).
+        let (sample_tx, mut sample_rx) =
+            mpsc::channel::<(TelemetrySnapshot, Vec<RunningProcess>, Option<Vec<ConflictingProcess>>)>(2);
+        let lhm_shared = Arc::clone(&self.lhm_url_shared);
+        let specs_arc = Arc::clone(&self.specs);
+        let rt_handle = tokio::runtime::Handle::current();
+
+        std::thread::Builder::new()
+            .name("sb-telemetry".into())
+            .spawn(move || {
+                let init_lhm = lhm_shared.lock().ok().and_then(|g| g.clone());
+                let mut collector = TelemetryCollector::new(init_lhm);
+                let mut proc_mon = ProcessMonitor::new();
+                let specs = collector.hardware_specs();
+                rt_handle.block_on(async {
+                    *specs_arc.write().await = Some(specs);
+                });
+
+                let mut last_conflict_scan = 0i64;
+                loop {
+                    let tick_ms = now_ms();
+                    let lhm_url = lhm_shared.lock().ok().and_then(|g| g.clone());
+                    collector.set_lhm_url(lhm_url);
+                    let tel = collector.sample();
+                    let (_fg, procs) = proc_mon.snapshot();
+                    let conflicts = if tick_ms - last_conflict_scan >= 5000 {
+                        last_conflict_scan = tick_ms;
+                        Some(detect_official_conflicts())
+                    } else {
+                        None
+                    };
+                    if sample_tx.blocking_send((tel, procs, conflicts)).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1000));
+                }
+            })
+            .expect("failed to spawn telemetry thread");
+
+        let eval_handle = self.clone();
+        tokio::spawn(async move {
+            while let Some((tel, procs, conflicts)) = sample_rx.recv().await {
+                *eval_handle.latest_telemetry.write().await = Some(tel);
+                *eval_handle.latest_processes.write().await = procs;
+                if let Some(c) = conflicts {
+                    eval_handle.status.write().await.conflicts = c;
+                }
+                eval_handle.evaluate_now().await;
+            }
+        });
+
+        // 2. Event-driven device-sync task: wakes immediately on override/config/hotplug.
+        tokio::spawn(async move {
             let mut last_reconnect_attempt = 0i64;
             let mut last_lcd_push = 0i64;
-            let mut last_conflict_scan = 0i64;
             let mut audio_monitor: Option<AudioSpectrumMonitor> = None;
             let mut last_audio_level = 0u8;
             let mut last_audio_push = 0i64;
 
-            // Best-effort USB HID hotplug watcher (VID_E2B7) for instant wired/wireless switching.
             let (_hotplug_guard, mut hotplug_rx) = match UsbHotplugWatcher::start() {
                 Ok((watcher, rx)) => (Some(watcher), Some(rx)),
                 Err(e) => {
@@ -199,14 +469,7 @@ impl EngineHandle {
                 let tick_ms = now_ms();
                 let cfg = self.config.read().await.clone();
 
-                // Periodic conflict check (every 5s)
-                if tick_ms - last_conflict_scan >= 5000 {
-                    last_conflict_scan = tick_ms;
-                    let conflicts = detect_official_conflicts();
-                    self.status.write().await.conflicts = conflicts;
-                }
-
-                // Auto-connect / reconnect BRB02 every 5s when disconnected
+                // Auto-connect / reconnect every 5s when disconnected (or immediately on hotplug).
                 let client_opt = self.client.read().await.clone();
                 let connected = if let Some(ref c) = client_opt {
                     c.snapshot_state().await.connected
@@ -216,175 +479,157 @@ impl EngineHandle {
                 if !connected && tick_ms - last_reconnect_attempt >= 5000 {
                     last_reconnect_attempt = tick_ms;
                     if let Err(e) = self.try_connect().await {
-                        debug!("auto-connect BRB02 skipped/failed: {e}");
+                        debug!("auto-connect cooler skipped/failed: {e}");
                     }
                 }
 
-                // Sample telemetry & processes off the async runtime thread
-                collector.set_lhm_url(cfg.general.lhm_url.clone());
-                let tel = collector.sample();
-                let (_fg, procs) = proc_mon.snapshot();
-
-                // Evaluate Pavise-style priority rule engine
-                let ctx = EvalContext::now_with(
-                    procs,
-                    tel.power,
-                    tel.cpu_temp_c,
-                    tel.gpu_temp_c,
-                );
-                let (eval, history) = {
-                    let mut eng = self.rule_engine.lock().await;
-                    let res = eng.evaluate(&ctx, &cfg, tick_ms);
-                    (res, eng.history())
-                };
-
-                // Resolve target RPM from cooling action + optional cap
-                let (mut target_rpm, curve_temp) = match &eval.resolved_action.cooling {
-                    Some(CoolingAction::FanOff) => (Some(0u16), None),
-                    Some(CoolingAction::Gear(g)) => (Some(CoolingAction::gear_to_rpm(*g)), None),
-                    Some(CoolingAction::FixedRpm(rpm)) => (Some(*rpm), None),
-                    Some(CoolingAction::Curve(id)) => {
-                        if let Some(curve) = cfg.curves.iter().find(|c| &c.id == id) {
-                            let (rpm, t) = self
-                                .curve_eval
-                                .lock()
-                                .await
-                                .evaluate(curve, tel.cpu_temp_c, tel.gpu_temp_c, tick_ms);
-                            (Some(rpm), t)
-                        } else {
-                            (Some(1600), None)
-                        }
-                    }
-                    None => (None, None),
-                };
-
-                if let (Some(rpm), Some(cap)) = (target_rpm, eval.resolved_action.max_rpm_cap) {
-                    target_rpm = Some(rpm.min(cap));
-                }
-
-                // Push changes to connected BRB02 cooler (only when delta changes to avoid BLE spam)
+                // Apply desired state to connected cooler — RPM FIRST, update last_applied_* ONLY on Ok.
                 let dev_snap = if let Some(client) = self.client.read().await.clone() {
-                    if let Some(rpm) = target_rpm {
+                    let desired = self.desired.read().await.clone();
+
+                    if let Some(rpm) = desired.target_rpm {
                         let mut last = self.last_applied_rpm.lock().await;
                         if last.map_or(true, |prev| prev != rpm) {
-                            let gear = rpm_to_gear(rpm);
                             if rpm == 0 {
-                                if let Err(e) = client.set_fan_switch(false).await {
-                                    warn!("set_fan_switch(false) failed: {e}");
+                                match client.set_fan_switch(false).await {
+                                    Ok(()) => *last = Some(0),
+                                    Err(e) => warn!("set_fan_switch(false) failed: {e}"),
                                 }
                             } else {
-                                let cfg_cmd = CoolingConfig::Fixed {
-                                    flag: 0,
-                                    gear,
-                                    rpm,
-                                };
-                                if let Err(e) = client.set_cooling_config(cfg_cmd).await {
-                                    warn!("set_cooling_config({rpm}) failed: {e}");
+                                let mut fan_ready = true;
+                                if *last == Some(0) {
+                                    if let Err(e) = client.set_fan_switch(true).await {
+                                        warn!("set_fan_switch(true) failed: {e}");
+                                        fan_ready = false;
+                                    }
+                                }
+                                if fan_ready {
+                                    let cfg_cmd = CoolingConfig::Fixed {
+                                        flag: 0,
+                                        gear: rpm_to_gear(rpm),
+                                        rpm,
+                                    };
+                                    match client.set_cooling_config(cfg_cmd).await {
+                                        Ok(()) => *last = Some(rpm),
+                                        Err(e) => warn!("set_cooling_config({rpm}) failed: {e}"),
+                                    }
                                 }
                             }
-                            *last = Some(rpm);
                         }
                     }
 
-                    if let Some(rgb_sw) = eval.resolved_action.rgb_switch {
+                    if let Some(rgb_sw) = desired.rgb_switch {
                         *self.rule_rgb_sw_overridden.lock().await = true;
                         let mut last = self.last_applied_rgb_sw.lock().await;
                         if *last != Some(rgb_sw) {
-                            if let Err(e) = client.set_rgb_switch(rgb_sw).await {
-                                warn!("set_rgb_switch({rgb_sw}) failed: {e}");
+                            match client.set_rgb_switch(rgb_sw).await {
+                                Ok(()) => *last = Some(rgb_sw),
+                                Err(e) => warn!("set_rgb_switch({rgb_sw}) failed: {e}"),
                             }
-                            *last = Some(rgb_sw);
                         }
                     } else {
-                        let was_overridden = {
-                            let mut ov = self.rule_rgb_sw_overridden.lock().await;
-                            let prev = *ov;
-                            *ov = false;
-                            prev
-                        };
+                        let was_overridden = *self.rule_rgb_sw_overridden.lock().await;
                         if was_overridden {
                             if let Some(base_sw) = *self.baseline_rgb_sw.lock().await {
                                 let mut last = self.last_applied_rgb_sw.lock().await;
                                 if *last != Some(base_sw) {
-                                    if let Err(e) = client.set_rgb_switch(base_sw).await {
-                                        warn!("restore baseline set_rgb_switch({base_sw}) failed: {e}");
+                                    match client.set_rgb_switch(base_sw).await {
+                                        Ok(()) => {
+                                            *last = Some(base_sw);
+                                            *self.rule_rgb_sw_overridden.lock().await = false;
+                                        }
+                                        Err(e) => warn!("restore baseline set_rgb_switch({base_sw}) failed: {e}"),
                                     }
-                                    *last = Some(base_sw);
+                                } else {
+                                    *self.rule_rgb_sw_overridden.lock().await = false;
                                 }
+                            } else {
+                                *self.rule_rgb_sw_overridden.lock().await = false;
                             }
                         }
                     }
 
-                    if let Some(ref eff) = eval.resolved_action.rgb_effect {
+                    if let Some(ref eff) = desired.rgb_effect {
                         *self.rule_rgb_eff_overridden.lock().await = true;
-                        // Ensure RGB switch turns ON if rule sets an effect without explicitly disabling RGB
-                        if eval.resolved_action.rgb_switch.is_none() {
+                        let mut sw_ready = true;
+                        if desired.rgb_switch.is_none() {
                             let mut last_sw = self.last_applied_rgb_sw.lock().await;
                             if *last_sw == Some(false) {
-                                if let Err(e) = client.set_rgb_switch(true).await {
-                                    warn!("auto set_rgb_switch(true) for effect failed: {e}");
+                                match client.set_rgb_switch(true).await {
+                                    Ok(()) => {
+                                        *last_sw = Some(true);
+                                        *self.rule_rgb_sw_overridden.lock().await = true;
+                                        tokio::time::sleep(Duration::from_millis(50)).await;
+                                    }
+                                    Err(e) => {
+                                        warn!("auto set_rgb_switch(true) for effect failed: {e}");
+                                        sw_ready = false;
+                                    }
                                 }
-                                *last_sw = Some(true);
-                                *self.rule_rgb_sw_overridden.lock().await = true;
-                                tokio::time::sleep(Duration::from_millis(50)).await;
                             }
                         }
-                        let mut last = self.last_applied_rgb_eff.lock().await;
-                        if last.as_ref() != Some(eff) {
-                            if let Err(e) = client.set_rgb_effect(eff.clone()).await {
-                                warn!("set_rgb_effect failed: {e}");
+                        if sw_ready {
+                            let mut last = self.last_applied_rgb_eff.lock().await;
+                            if last.as_ref() != Some(eff) {
+                                match client.set_rgb_effect(eff.clone()).await {
+                                    Ok(()) => *last = Some(eff.clone()),
+                                    Err(e) => warn!("set_rgb_effect failed: {e}"),
+                                }
                             }
-                            *last = Some(eff.clone());
                         }
                     } else {
-                        let was_overridden = {
-                            let mut ov = self.rule_rgb_eff_overridden.lock().await;
-                            let prev = *ov;
-                            *ov = false;
-                            prev
-                        };
+                        let was_overridden = *self.rule_rgb_eff_overridden.lock().await;
                         if was_overridden {
                             if let Some(base_eff) = self.baseline_rgb_eff.lock().await.clone() {
                                 let mut last = self.last_applied_rgb_eff.lock().await;
                                 if last.as_ref() != Some(&base_eff) {
-                                    if let Err(e) = client.set_rgb_effect(base_eff.clone()).await {
-                                        warn!("restore baseline set_rgb_effect failed: {e}");
+                                    match client.set_rgb_effect(base_eff.clone()).await {
+                                        Ok(()) => {
+                                            *last = Some(base_eff);
+                                            *self.rule_rgb_eff_overridden.lock().await = false;
+                                        }
+                                        Err(e) => warn!("restore baseline set_rgb_effect failed: {e}"),
                                     }
-                                    *last = Some(base_eff);
+                                } else {
+                                    *self.rule_rgb_eff_overridden.lock().await = false;
                                 }
+                            } else {
+                                *self.rule_rgb_eff_overridden.lock().await = false;
                             }
                         }
                     }
 
-                    if let Some(lcd_sw) = eval.resolved_action.lcd_switch {
+                    if let Some(lcd_sw) = desired.lcd_switch {
                         let mut last = self.last_applied_lcd_sw.lock().await;
                         if *last != Some(lcd_sw) {
-                            if let Err(e) = client.set_lcd_switch(lcd_sw).await {
-                                warn!("set_lcd_switch({lcd_sw}) failed: {e}");
+                            match client.set_lcd_switch(lcd_sw).await {
+                                Ok(()) => *last = Some(lcd_sw),
+                                Err(e) => warn!("set_lcd_switch({lcd_sw}) failed: {e}"),
                             }
-                            *last = Some(lcd_sw);
                         }
                     }
 
-                    // Periodic LCD telemetry push (0x07)
+                    // Periodic LCD telemetry push (0x07) — sent after control commands.
                     if cfg.general.lcd_push_enabled
                         && tick_ms - last_lcd_push >= cfg.general.lcd_push_interval_ms as i64
                     {
-                        last_lcd_push = tick_ms;
-                        let now_local = Local::now();
-                        let req = Request::issue_system_snapshot(
-                            tel.cpu_temp_c.unwrap_or(0.0).round() as u16,
-                            tel.cpu_load_pct.round() as u16,
-                            tel.gpu_temp_c.unwrap_or(0.0).round() as u16,
-                            tel.gpu_load_pct.unwrap_or(0.0).round() as u16,
-                            tel.mem_usage_pct.round() as u16,
-                            tel.disk_usage_pct.round() as u16,
-                            now_local.hour() as u8,
-                            now_local.minute() as u8,
-                        );
-                        if let Request::IssueSystemInfo(items) = req {
-                            if let Err(e) = client.issue_system_info(items).await {
-                                debug!("issue_system_info failed: {e}");
+                        if let Some(tel) = self.latest_telemetry.read().await.clone() {
+                            last_lcd_push = tick_ms;
+                            let now_local = Local::now();
+                            let req = Request::issue_system_snapshot(
+                                tel.cpu_temp_c.unwrap_or(0.0).round() as u16,
+                                tel.cpu_load_pct.round() as u16,
+                                tel.gpu_temp_c.unwrap_or(0.0).round() as u16,
+                                tel.gpu_load_pct.unwrap_or(0.0).round() as u16,
+                                tel.mem_usage_pct.round() as u16,
+                                tel.disk_usage_pct.round() as u16,
+                                now_local.hour() as u8,
+                                now_local.minute() as u8,
+                            );
+                            if let Request::IssueSystemInfo(items) = req {
+                                if let Err(e) = client.issue_system_info(items).await {
+                                    debug!("issue_system_info failed: {e}");
+                                }
                             }
                         }
                     }
@@ -394,7 +639,7 @@ impl EngineHandle {
                     DeviceSnapshot::default()
                 };
 
-                // Determine whether WASAPI AudioSync streaming should be active right now.
+                // Manage WASAPI AudioSync streaming when RGB mode 7 is active.
                 let eff_rgb_sw = dev_snap.rgb_switch.unwrap_or(false);
                 let eff_rgb_mode = dev_snap.rgb_effect.as_ref().map(|e| e.mode).unwrap_or(0);
                 let want_audio_sync =
@@ -403,75 +648,69 @@ impl EngineHandle {
                     if let Some(ref mon) = audio_monitor {
                         mon.set_sensitivity(cfg.general.audio_sync_sensitivity);
                     } else {
-                        audio_monitor = Some(AudioSpectrumMonitor::start(cfg.general.audio_sync_sensitivity));
+                        audio_monitor =
+                            Some(AudioSpectrumMonitor::start(cfg.general.audio_sync_sensitivity));
                     }
                 } else if audio_monitor.take().is_some() {
                     last_audio_level = 0;
                     self.status.write().await.audio_level = 0;
                 }
+
                 let dev_connected = dev_snap.connected;
                 let dev_transport_kind = dev_snap.transport_kind;
-
-                // Update shared UI status snapshot
                 {
                     let mut st = self.status.write().await;
-                    st.timestamp_ms = tick_ms;
                     st.device = dev_snap;
-                    st.telemetry = Some(tel);
-                    st.evaluation = Some(eval);
-                    st.target_rpm = target_rpm;
-                    st.active_curve_temp_c = curve_temp;
-                    st.history = history;
                     if !want_audio_sync {
                         st.audio_level = 0;
                     }
                 }
 
-                // Wait up to 1000ms, waking early for USB hotplug events or 50ms AudioSync updates.
-                let deadline = tokio::time::Instant::now() + Duration::from_millis(1000);
-                loop {
-                    let now_inst = tokio::time::Instant::now();
-                    if now_inst >= deadline {
-                        break;
-                    }
-                    let wait_dur = if audio_monitor.is_some() {
-                        (deadline - now_inst).min(Duration::from_millis(50))
-                    } else {
-                        deadline - now_inst
-                    };
-
-                    if let Some(ref mut rx) = hotplug_rx {
-                        tokio::select! {
-                            ev = rx.recv() => {
-                                match ev {
-                                    Some(UsbHotplugEvent::Arrived(sym)) => {
-                                        info!(path = %sym, "USB cooler arrived");
-                                        if !dev_connected
-                                            || (cfg.general.transport_preference == TransportPreference::Auto
-                                                && dev_transport_kind == Some(TransportKind::Ble))
-                                        {
-                                            last_reconnect_attempt = 0;
-                                            break;
-                                        }
+                // Wait for instant notify, USB hotplug, or next periodic tick (50ms AudioSync / <=500ms idle).
+                let wait_ms = if audio_monitor.is_some() { 50 } else { 500 };
+                let wait_dur = Duration::from_millis(wait_ms);
+                let mut woken_for_device = false;
+                if let Some(ref mut rx) = hotplug_rx {
+                    tokio::select! {
+                        _ = self.device_notify.notified() => {
+                            woken_for_device = true;
+                        }
+                        ev = rx.recv() => {
+                            match ev {
+                                Some(UsbHotplugEvent::Arrived(sym)) => {
+                                    info!(path = %sym, "USB cooler arrived");
+                                    if !dev_connected
+                                        || (cfg.general.transport_preference == TransportPreference::Auto
+                                            && dev_transport_kind == Some(TransportKind::Ble))
+                                    {
+                                        last_reconnect_attempt = 0;
                                     }
-                                    Some(UsbHotplugEvent::Removed(sym)) => {
-                                        info!(path = %sym, "USB cooler removed");
-                                        if dev_transport_kind == Some(TransportKind::Usb) {
-                                            last_reconnect_attempt = 0;
-                                            break;
-                                        }
+                                    woken_for_device = true;
+                                }
+                                Some(UsbHotplugEvent::Removed(sym)) => {
+                                    info!(path = %sym, "USB cooler removed");
+                                    if dev_transport_kind == Some(TransportKind::Usb) {
+                                        last_reconnect_attempt = 0;
                                     }
-                                    None => {
-                                        hotplug_rx = None;
-                                    }
+                                    woken_for_device = true;
+                                }
+                                None => {
+                                    hotplug_rx = None;
                                 }
                             }
-                            _ = tokio::time::sleep(wait_dur) => {}
                         }
-                    } else {
-                        tokio::time::sleep(wait_dur).await;
+                        _ = tokio::time::sleep(wait_dur) => {}
                     }
+                } else {
+                    tokio::select! {
+                        _ = self.device_notify.notified() => {
+                            woken_for_device = true;
+                        }
+                        _ = tokio::time::sleep(wait_dur) => {}
+                    }
+                }
 
+                if !woken_for_device {
                     if let Some(ref mon) = audio_monitor {
                         let lvl = mon.current_level();
                         self.status.write().await.audio_level = lvl;
@@ -516,11 +755,13 @@ impl EngineHandle {
         *self.baseline_rgb_eff.lock().await = snap.rgb_effect.clone();
         *self.rule_rgb_sw_overridden.lock().await = false;
         *self.rule_rgb_eff_overridden.lock().await = false;
-        // Force re-apply next tick so rules sync immediately on reconnect
+        // Force re-apply next wake so rules sync immediately on reconnect
         *self.last_applied_rpm.lock().await = None;
         *self.last_applied_rgb_sw.lock().await = None;
         *self.last_applied_lcd_sw.lock().await = None;
         *self.last_applied_rgb_eff.lock().await = None;
+        self.status.write().await.device = snap.clone();
+        self.device_notify.notify_one();
         info!(
             model = %snap.model.display_name(),
             transport = ?snap.transport_kind,
@@ -531,7 +772,11 @@ impl EngineHandle {
     }
 
     pub async fn status(&self) -> EngineStatus {
-        self.status.read().await.clone()
+        let mut st = self.status.read().await.clone();
+        if let Some(client) = self.client.read().await.clone() {
+            st.device = client.snapshot_state().await;
+        }
+        st
     }
 
     pub async fn hardware_specs(&self) -> Option<HardwareSpecs> {
@@ -542,13 +787,34 @@ impl EngineHandle {
         self.config.read().await.clone()
     }
 
+    /// Immediately drops the active cooler client handle (releasing BLE GATT exclusivity).
+    pub async fn disconnect_device(&self) {
+        *self.client.write().await = None;
+        self.status.write().await.device = DeviceSnapshot::default();
+    }
+
     pub async fn update_config(&self, new_cfg: AppConfig) -> Result<AppConfig, ConfigError> {
-        let prev_startup = self.config.read().await.general.launch_on_startup;
+        let (prev_startup, prev_admin) = {
+            let g = self.config.read().await;
+            (g.general.launch_on_startup, g.general.launch_as_admin)
+        };
+        if prev_startup != new_cfg.general.launch_on_startup
+            || prev_admin != new_cfg.general.launch_as_admin
+        {
+            set_launch_on_startup(new_cfg.general.launch_on_startup, new_cfg.general.launch_as_admin)
+                .map_err(|e| {
+                    ConfigError::Io(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        e,
+                    ))
+                })?;
+        }
         new_cfg.save_atomic(&self.config_path)?;
-        if prev_startup != new_cfg.general.launch_on_startup {
-            let _ = set_launch_on_startup(new_cfg.general.launch_on_startup);
+        if let Ok(mut g) = self.lhm_url_shared.lock() {
+            *g = new_cfg.general.lhm_url.clone();
         }
         *self.config.write().await = new_cfg.clone();
+        self.evaluate_now().await;
         Ok(new_cfg)
     }
 
@@ -559,21 +825,22 @@ impl EngineHandle {
 
     pub async fn apply_override(&self, req: OverrideRequest) {
         let t = now_ms();
-        let mut eng = self.rule_engine.lock().await;
-        if req.clear.unwrap_or(false) {
-            eng.clear_manual_override(t);
-            return;
+        {
+            let mut eng = self.rule_engine.lock().await;
+            if req.clear.unwrap_or(false) {
+                eng.clear_manual_override(t);
+            } else if let Some(action) = req.action {
+                let mode = match req.mode.as_deref() {
+                    Some("minutes") => OverrideMode::UntilTimestamp {
+                        expires_ms: t + (req.minutes.unwrap_or(30) as i64) * 60_000,
+                    },
+                    Some("until_rule_change") => OverrideMode::UntilRuleChange,
+                    _ => OverrideMode::Permanent,
+                };
+                eng.set_manual_override(action, mode, t);
+            }
         }
-        if let Some(action) = req.action {
-            let mode = match req.mode.as_deref() {
-                Some("minutes") => OverrideMode::UntilTimestamp {
-                    expires_ms: t + (req.minutes.unwrap_or(30) as i64) * 60_000,
-                },
-                Some("until_rule_change") => OverrideMode::UntilRuleChange,
-                _ => OverrideMode::Permanent,
-            };
-            eng.set_manual_override(action, mode, t);
-        }
+        self.evaluate_now().await;
     }
 
     pub async fn list_processes(&self) -> Vec<RunningProcess> {
@@ -833,5 +1100,72 @@ fn rpm_to_gear(rpm: u16) -> u8 {
         3
     } else {
         4
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn apply_override_updates_status_immediately_without_bg_loop() {
+        let tmp_cfg = std::env::temp_dir().join(format!(
+            "sharkbox-runtime-test-{}.json",
+            now_ms()
+        ));
+        let handle = EngineHandle::new(tmp_cfg);
+
+        // Gear 1 override immediately updates target_rpm & manual_override_active.
+        handle
+            .apply_override(OverrideRequest {
+                clear: Some(false),
+                action: Some(ProfileAction {
+                    cooling: Some(CoolingAction::Gear(1)),
+                    ..Default::default()
+                }),
+                mode: Some("permanent".into()),
+                minutes: None,
+            })
+            .await;
+        let st = handle.status().await;
+        assert_eq!(st.target_rpm, Some(1200));
+        assert_eq!(
+            st.evaluation.as_ref().map(|e| e.manual_override_active),
+            Some(true)
+        );
+
+        // FanOff override immediately sets target_rpm to 0.
+        handle
+            .apply_override(OverrideRequest {
+                clear: Some(false),
+                action: Some(ProfileAction {
+                    cooling: Some(CoolingAction::FanOff),
+                    ..Default::default()
+                }),
+                mode: Some("permanent".into()),
+                minutes: None,
+            })
+            .await;
+        let st_off = handle.status().await;
+        assert_eq!(st_off.target_rpm, Some(0));
+        assert_eq!(
+            st_off.evaluation.as_ref().map(|e| e.manual_override_active),
+            Some(true)
+        );
+
+        // Clear override immediately restores automatic rule evaluation.
+        handle
+            .apply_override(OverrideRequest {
+                clear: Some(true),
+                action: None,
+                mode: None,
+                minutes: None,
+            })
+            .await;
+        let st_auto = handle.status().await;
+        assert_eq!(
+            st_auto.evaluation.as_ref().map(|e| e.manual_override_active),
+            Some(false)
+        );
     }
 }

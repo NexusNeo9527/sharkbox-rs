@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   LayoutGrid,
@@ -120,13 +120,15 @@ export function App() {
   const [historyCpu, setHistoryCpu] = useState<number[]>([]);
   const [historyGpu, setHistoryGpu] = useState<number[]>([]);
   const [historyRpm, setHistoryRpm] = useState<number[]>([]);
+  const lastTelemetryTsRef = useRef<number | null>(null);
 
   const poll = useCallback(async () => {
     try {
       const s = await api.getStatus();
       setStatus(s);
       setErr(null);
-      if (s.telemetry) {
+      if (s.telemetry && s.telemetry.timestamp_ms !== lastTelemetryTsRef.current) {
+        lastTelemetryTsRef.current = s.telemetry.timestamp_ms;
         const cpu = s.telemetry.cpu_load_pct;
         const gpu = s.telemetry.gpu_load_pct ?? 0;
         const rpm = s.device.current_rpm ?? 0;
@@ -144,7 +146,7 @@ export function App() {
     api.getSpecs().then(setSpecs).catch(() => {});
     api.checkForUpdates().then(setUpdateResult).catch(() => {});
     poll();
-    const timer = setInterval(poll, 1000);
+    const timer = setInterval(poll, 400);
     return () => clearInterval(timer);
   }, [poll]);
 
@@ -413,6 +415,7 @@ export function App() {
               onReconnect={handleReconnect}
               onStopConflicts={handleStopConflicts}
               onOpenSettings={() => setTab("settings")}
+              onRestartAsAdmin={() => api.restartAsAdmin()}
             />
           ) : tab === "cooling" ? (
             <CoolingView
@@ -441,6 +444,8 @@ export function App() {
               onSaveConfig={handleSaveConfig}
               updateResult={updateResult}
               onUpdateResult={setUpdateResult}
+              isElevated={status.is_elevated ?? false}
+              onRestartAsAdmin={() => api.restartAsAdmin()}
             />
           )}
           </div>

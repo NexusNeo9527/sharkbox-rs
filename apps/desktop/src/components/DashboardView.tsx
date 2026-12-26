@@ -1,5 +1,7 @@
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   BatteryCharging,
   BatteryMedium,
   Cpu,
@@ -8,10 +10,12 @@ import {
   MemoryStick,
   Network,
   RefreshCw,
+  Shield,
   ShieldAlert,
   Thermometer,
 } from "lucide-react";
 import type { EngineStatus, OverrideRequest } from "../lib/types";
+import { isTauri } from "../lib/api";
 import { formatSensorSource, formatTemp, GEAR_RPMS, t } from "../lib/i18n";
 
 interface Props {
@@ -25,6 +29,70 @@ interface Props {
   onReconnect: () => Promise<void>;
   onStopConflicts: () => Promise<void>;
   onOpenSettings: () => void;
+  onRestartAsAdmin: () => Promise<{ ok: boolean }>;
+}
+
+function useAnimatedNumber(target: number, enabled: boolean): number {
+  const [value, setValue] = useState(target);
+  const valueRef = useRef(target);
+  const targetRef = useRef(target);
+  targetRef.current = target;
+
+  useEffect(() => {
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (!enabled || prefersReduced) {
+      valueRef.current = target;
+      setValue(target);
+      return;
+    }
+
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      const diff = targetRef.current - valueRef.current;
+      if (Math.abs(diff) < 0.5) {
+        valueRef.current = targetRef.current;
+        setValue(targetRef.current);
+        return;
+      }
+      const k = 1 - Math.exp(-dt * 9);
+      valueRef.current += diff * k;
+      setValue(valueRef.current);
+      rafId = requestAnimationFrame(step);
+    };
+
+    if (Math.abs(target - valueRef.current) >= 0.5) {
+      rafId = requestAnimationFrame(step);
+    }
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [target, enabled]);
+
+  return value;
+}
+
+function buildSmoothPath(coords: [number, number][]): string {
+  if (coords.length === 0) return "";
+  if (coords.length === 1) return `M ${coords[0][0].toFixed(1)} ${coords[0][1].toFixed(1)}`;
+  let d = `M ${coords[0][0].toFixed(1)} ${coords[0][1].toFixed(1)}`;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const p0 = coords[Math.max(0, i - 1)];
+    const p1 = coords[i];
+    const p2 = coords[i + 1];
+    const p3 = coords[Math.min(coords.length - 1, i + 2)];
+    const c1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const c1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const c2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const c2y = p2[1] - (p3[1] - p1[1]) / 6;
+    d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+  }
+  return d;
 }
 
 function Sparkline({
@@ -71,44 +139,94 @@ function Sparkline({
       </svg>
     );
   }
-  const pts = data.map((v, i) => {
+  const coords: [number, number][] = data.map((v, i) => {
     const x = (i / Math.max(1, data.length - 1)) * w;
-    const y = h - Math.min(1, Math.max(0, v / max)) * (h - 6) - 3;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
+    const y = h - Math.min(1, Math.max(0, v / max)) * (h - 8) - 4;
+    return [x, y];
   });
-  const area = `0,${h} ${pts.join(" ")} ${w},${h}`;
+  const linePath = buildSmoothPath(coords);
+  const last = coords[coords.length - 1];
+  const areaPath = `${linePath} L ${w.toFixed(1)} ${h} L 0 ${h} Z`;
+
+  return (
+    <div className="relative w-full" style={{ height }}>
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        preserveAspectRatio="none"
+        className="w-full h-full overflow-visible"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={stroke} stopOpacity="0.22" />
+            <stop offset="100%" stopColor={stroke} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <line
+          x1="0"
+          y1={h / 2}
+          x2={w}
+          y2={h / 2}
+          stroke="var(--sb-grid)"
+          strokeDasharray="3 3"
+          vectorEffect="non-scaling-stroke"
+        />
+        <path d={areaPath} fill={`url(#${gradId})`} />
+        <path
+          d={linePath}
+          fill="none"
+          stroke={stroke}
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+      {/* Non-stretched live endpoint dot with subtle pulse */}
+      <span
+        className="pointer-events-none absolute w-2 h-2 -translate-x-1/2 -translate-y-1/2"
+        style={{
+          left: "100%",
+          top: `${(last[1] / h) * 100}%`,
+        }}
+      >
+        <span
+          className="sb-pulse-ring absolute inset-0 rounded-full"
+          style={{ backgroundColor: stroke }}
+        />
+        <span
+          className="absolute inset-[1px] rounded-full"
+          style={{ backgroundColor: stroke }}
+        />
+      </span>
+    </div>
+  );
+}
+
+function FanRotorIcon({ rpm, color }: { rpm: number; color: string }) {
+  const paused = rpm <= 50;
+  const duration = paused
+    ? 1.8
+    : Math.max(0.24, Math.min(1.8, 1300 / Math.max(400, rpm)));
   return (
     <svg
-      viewBox={`0 0 ${w} ${h}`}
-      preserveAspectRatio="none"
-      className="w-full overflow-visible"
-      style={{ height }}
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={`sb-fan-rotor shrink-0 ${paused ? "is-paused" : ""}`}
+      style={{ ["--fan-duration" as string]: `${duration.toFixed(2)}s` }}
     >
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={stroke} stopOpacity="0.16" />
-          <stop offset="100%" stopColor={stroke} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <line
-        x1="0"
-        y1={h / 2}
-        x2={w}
-        y2={h / 2}
-        stroke="var(--sb-grid)"
-        strokeDasharray="3 3"
-        vectorEffect="non-scaling-stroke"
-      />
-      <polygon points={area} fill={`url(#${gradId})`} />
-      <polyline
-        points={pts.join(" ")}
-        fill="none"
-        stroke={stroke}
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        vectorEffect="non-scaling-stroke"
-      />
+      <circle cx="12" cy="12" r="2.2" fill={color} />
+      {[0, 72, 144, 216, 288].map((deg) => (
+        <path
+          key={deg}
+          d="M12 9.8C12.2 6.8 14.3 4.3 16.5 4.4C17.4 4.4 17.7 5.5 16.9 6.6C15.8 8 14.3 9.2 13.3 10.3"
+          fill={color}
+          opacity="0.9"
+          transform={`rotate(${deg} 12 12)`}
+        />
+      ))}
     </svg>
   );
 }
@@ -124,11 +242,17 @@ function TachometerDial({
   connected: boolean;
   lang: string;
 }) {
+  const gradId = useId().replace(/:/g, "");
+  const glowId = useId().replace(/:/g, "");
   const maxRpm = 4000;
-  const pct = Math.min(1, Math.max(0, rpm / maxRpm));
-  const cx = 94;
-  const cy = 92;
-  const r = 72;
+  const displayRpm = useAnimatedNumber(connected ? rpm : 0, connected);
+  const displayPct = Math.min(1, Math.max(0, displayRpm / maxRpm));
+  const targetPct =
+    targetRpm != null ? Math.min(1, Math.max(0, targetRpm / maxRpm)) : null;
+
+  const cx = 110;
+  const cy = 104;
+  const r = 80;
   const startAngle = 140;
   const sweep = 260;
 
@@ -137,36 +261,109 @@ function TachometerDial({
     return [cx + radius * Math.cos(rad), cy + radius * Math.sin(rad)];
   };
 
-  const arcPath = (frac: number) => {
-    const f = Math.min(1, Math.max(0.002, frac));
-    const end = startAngle + sweep * f;
+  const fullArcPath = (() => {
     const [x1, y1] = toXY(startAngle);
-    const [x2, y2] = toXY(end);
-    const large = sweep * f > 180 ? 1 : 0;
-    return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+    const [x2, y2] = toXY(startAngle + sweep);
+    return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 1 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+  })();
+
+  const arcSegmentPath = (fromFrac: number, toFrac: number) => {
+    const a = Math.min(fromFrac, toFrac);
+    const b = Math.max(fromFrac, toFrac);
+    if (b - a < 0.004) return "";
+    const startDeg = startAngle + sweep * a;
+    const endDeg = startAngle + sweep * b;
+    const [x1, y1] = toXY(startDeg);
+    const [x2, y2] = toXY(endDeg);
+    const large = endDeg - startDeg > 180 ? 1 : 0;
+    return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
   };
 
-  const ticks = Array.from({ length: 9 }, (_, i) => {
-    const frac = i / 8;
+  const ticks = Array.from({ length: 41 }, (_, i) => {
+    const frac = i / 40;
     const deg = startAngle + sweep * frac;
-    const isMajor = i % 2 === 0;
-    const [x1, y1] = toXY(deg, r - (isMajor ? 13 : 9));
-    const [x2, y2] = toXY(deg, r - 4);
-    const reached = connected && frac <= pct + 0.001;
-    return { x1, y1, x2, y2, isMajor, reached, i };
+    const isMajor = i % 10 === 0;
+    const isMid = !isMajor && i % 5 === 0;
+    const innerR = r - (isMajor ? 16 : isMid ? 12 : 9);
+    const outerR = r - 6;
+    const [x1, y1] = toXY(deg, innerR);
+    const [x2, y2] = toXY(deg, outerR);
+    const reached = connected && frac <= displayPct + 0.004;
+    const tickColor =
+      frac >= 0.8
+        ? "var(--sb-danger)"
+        : frac >= 0.625
+          ? "var(--sb-warn)"
+          : "var(--sb-accent)";
+    return { x1, y1, x2, y2, isMajor, isMid, reached, tickColor, i };
   });
 
-  const strokeColor =
-    rpm >= 3200
+  const majorLabels = [
+    { frac: 0, text: "0" },
+    { frac: 0.25, text: "1K" },
+    { frac: 0.5, text: "2K" },
+    { frac: 0.75, text: "3K" },
+    { frac: 1, text: "4K" },
+  ];
+
+  const zoneColor =
+    displayRpm >= 3200
       ? "var(--sb-danger)"
-      : rpm >= 2600
+      : displayRpm >= 2500
         ? "var(--sb-warn)"
         : "var(--sb-accent)";
 
+  const rampingDelta =
+    connected && targetRpm != null ? targetRpm - Math.round(displayRpm) : 0;
+  const isRamping = Math.abs(rampingDelta) > 60;
+  const dashOffset = 100 - displayPct * 100;
+  const displayDeg = startAngle + sweep * displayPct;
+  const targetDeg = targetPct != null ? startAngle + sweep * targetPct : startAngle;
+
   return (
-    <div className="relative w-[188px] h-[168px] shrink-0 flex items-center justify-center">
-      <svg viewBox="0 0 188 168" className="w-full h-full">
-        {/* Calibrated radial ticks */}
+    <div className="relative w-[216px] h-[192px] shrink-0 flex items-center justify-center select-none">
+      <svg viewBox="0 0 220 196" className="w-full h-full overflow-visible">
+        <defs>
+          <linearGradient id={gradId} x1="15%" y1="85%" x2="85%" y2="15%">
+            <stop offset="0%" stopColor="var(--sb-accent)" />
+            <stop offset="62%" stopColor="var(--sb-warn)" />
+            <stop offset="100%" stopColor="var(--sb-danger)" />
+          </linearGradient>
+          <radialGradient id={glowId} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor={zoneColor} stopOpacity="0.16" />
+            <stop offset="68%" stopColor={zoneColor} stopOpacity="0.04" />
+            <stop offset="100%" stopColor={zoneColor} stopOpacity="0" />
+          </radialGradient>
+        </defs>
+
+        {/* Recessed concentric instrument bezel */}
+        <circle
+          cx={cx}
+          cy={cy}
+          r={r + 12}
+          fill="none"
+          stroke="var(--sb-border)"
+          strokeWidth="1"
+        />
+        <circle
+          cx={cx}
+          cy={cy}
+          r={r - 19}
+          fill="var(--sb-panel-2)"
+          stroke="var(--sb-border)"
+          strokeWidth="1"
+        />
+        {connected && (
+          <circle
+            className="sb-dial-glow"
+            cx={cx}
+            cy={cy}
+            r={r - 20}
+            fill={`url(#${glowId})`}
+          />
+        )}
+
+        {/* 41 calibrated radial ticks */}
         {ticks.map((tk) => (
           <line
             key={tk.i}
@@ -174,65 +371,163 @@ function TachometerDial({
             y1={tk.y1}
             x2={tk.x2}
             y2={tk.y2}
-            stroke={tk.reached ? strokeColor : "var(--sb-border-strong)"}
-            strokeWidth={tk.isMajor ? 1.5 : 1}
+            stroke={tk.reached ? tk.tickColor : "var(--sb-border-strong)"}
+            strokeWidth={tk.isMajor ? 1.7 : tk.isMid ? 1.25 : 0.9}
             strokeLinecap="round"
-            opacity={tk.reached ? 0.9 : 0.65}
+            opacity={tk.reached ? 0.95 : tk.isMajor ? 0.75 : 0.4}
           />
         ))}
+
+        {/* Major scale labels */}
+        {majorLabels.map((lbl) => {
+          const deg = startAngle + sweep * lbl.frac;
+          const [lx, ly] = toXY(deg, r + 21);
+          return (
+            <text
+              key={lbl.text}
+              x={lx.toFixed(1)}
+              y={(ly + 3).toFixed(1)}
+              fill="var(--sb-muted)"
+              fontSize="8.5"
+              textAnchor="middle"
+              className="sb-mono"
+            >
+              {lbl.text}
+            </text>
+          );
+        })}
+
         {/* Base track */}
         <path
-          d={arcPath(1)}
+          d={fullArcPath}
           fill="none"
           stroke="var(--sb-track)"
-          strokeWidth="6"
+          strokeWidth="7"
           strokeLinecap="round"
         />
-        {/* Active arc */}
-        {connected && (
+
+        {/* Target delta dashed arc while ramping */}
+        {isRamping && targetPct != null && (
           <path
-            d={arcPath(pct)}
+            d={arcSegmentPath(displayPct, targetPct)}
             fill="none"
-            stroke={strokeColor}
-            strokeWidth="6"
+            stroke={zoneColor}
+            strokeWidth="2.5"
+            strokeDasharray="3.5 4"
             strokeLinecap="round"
-            style={{
-              transition: "stroke-dashoffset 220ms ease, stroke 200ms ease",
-            }}
+            opacity="0.7"
           />
         )}
-        {/* Scale end labels */}
-        <text
-          x="33"
-          y="156"
-          fill="var(--sb-muted)"
-          fontSize="9"
-          textAnchor="middle"
-          className="sb-mono"
-        >
-          0
-        </text>
-        <text
-          x="155"
-          y="156"
-          fill="var(--sb-muted)"
-          fontSize="9"
-          textAnchor="middle"
-          className="sb-mono"
-        >
-          4K
-        </text>
+
+        {/* Soft bounded glow under active arc */}
+        {connected && displayPct > 0.002 && (
+          <path
+            d={fullArcPath}
+            pathLength={100}
+            fill="none"
+            stroke={`url(#${gradId})`}
+            strokeWidth="11"
+            strokeLinecap="round"
+            strokeDasharray="100"
+            strokeDashoffset={dashOffset}
+            opacity="0.2"
+          />
+        )}
+
+        {/* Active gradient progress arc */}
+        {connected && displayPct > 0.002 && (
+          <path
+            d={fullArcPath}
+            pathLength={100}
+            fill="none"
+            stroke={`url(#${gradId})`}
+            strokeWidth="7"
+            strokeLinecap="round"
+            strokeDasharray="100"
+            strokeDashoffset={dashOffset}
+          />
+        )}
+
+        {/* Animated target caret on outer rim */}
+        {connected && targetPct != null && (
+          <g
+            className="sb-dial-rotate"
+            style={{ transform: `rotate(${targetDeg - 90}deg)` }}
+          >
+            <polygon
+              points={`${cx},${cy + r + 5.5} ${cx - 4},${cy + r + 11.5} ${cx + 4},${cy + r + 11.5}`}
+              fill={zoneColor}
+              opacity="0.92"
+            />
+          </g>
+        )}
+
+        {/* Precision leading-edge pointer & dot */}
+        {connected && (
+          <g
+            style={{
+              transformOrigin: `${cx}px ${cy}px`,
+              transform: `rotate(${displayDeg - 90}deg)`,
+            }}
+          >
+            <line
+              x1={cx}
+              y1={cy + r - 18}
+              x2={cx}
+              y2={cy + r - 7}
+              stroke={zoneColor}
+              strokeWidth="2"
+              strokeLinecap="round"
+              opacity="0.85"
+            />
+            <circle
+              cx={cx}
+              cy={cy + r}
+              r="5.5"
+              fill={zoneColor}
+              opacity="0.26"
+            />
+            <circle
+              cx={cx}
+              cy={cy + r}
+              r="3.2"
+              fill="var(--sb-panel)"
+              stroke={zoneColor}
+              strokeWidth="2"
+            />
+          </g>
+        )}
       </svg>
 
-      <div className="absolute inset-0 flex flex-col items-center justify-center pt-1">
-        <span className="sb-mono text-[30px] font-semibold tracking-tight leading-none">
-          {connected ? rpm : "--"}
+      {/* Center readout */}
+      <div className="absolute inset-0 flex flex-col items-center justify-center pb-1">
+        <span className="sb-mono text-[32px] font-semibold tracking-tight leading-none">
+          {connected ? Math.round(displayRpm) : "--"}
         </span>
-        <span className="text-[11px] sb-muted mt-1.5 uppercase tracking-wider">
-          RPM
-        </span>
+        <div className="flex items-center gap-1.5 mt-1.5">
+          <FanRotorIcon
+            rpm={connected ? displayRpm : 0}
+            color={connected ? zoneColor : "var(--sb-muted)"}
+          />
+          <span className="text-[10.5px] font-medium sb-muted uppercase tracking-wider">
+            RPM
+          </span>
+        </div>
         {connected && targetRpm != null && (
-          <span className="sb-mono text-[10px] sb-text-2 mt-1">
+          <span
+            className="mt-2 inline-flex items-center gap-1 h-[19px] px-2 rounded-full sb-mono text-[10px] font-medium"
+            style={{
+              backgroundColor: isRamping ? "var(--sb-panel)" : "var(--sb-panel-2)",
+              border: `1px solid ${isRamping ? "var(--sb-border-strong)" : "var(--sb-border)"}`,
+              color: isRamping ? zoneColor : "var(--sb-text-2)",
+            }}
+          >
+            {isRamping &&
+              (rampingDelta > 0 ? (
+                <ArrowUp className="w-2.5 h-2.5" />
+              ) : (
+                <ArrowDown className="w-2.5 h-2.5" />
+              ))}
             {t(lang, "目标", "TGT")} {targetRpm}
           </span>
         )}
@@ -252,48 +547,44 @@ export const DashboardView: React.FC<Props> = ({
   onReconnect,
   onStopConflicts,
   onOpenSettings,
+  onRestartAsAdmin,
 }) => {
   const [overrideMode, setOverrideMode] = useState<
     "permanent" | "minutes" | "until_rule_change"
   >("until_rule_change");
-  const [busy, setBusy] = useState(false);
+  const [elevating, setElevating] = useState(false);
 
   const dev = status.device;
   const tel = status.telemetry;
   const ev = status.evaluation;
 
   const handleQuickGear = async (gear: number | "auto" | "off") => {
-    setBusy(true);
-    try {
-      if (gear === "auto") {
-        await onOverride({ clear: true });
-      } else if (gear === "off") {
-        await onOverride({
-          mode: overrideMode,
-          minutes: 30,
-          action: {
-            cooling: { kind: "FanOff" },
-            max_rpm_cap: null,
-            rgb_switch: null,
-            rgb_effect: null,
-            lcd_switch: null,
-          },
-        });
-      } else {
-        await onOverride({
-          mode: overrideMode,
-          minutes: 30,
-          action: {
-            cooling: { kind: "Gear", value: gear },
-            max_rpm_cap: null,
-            rgb_switch: null,
-            rgb_effect: null,
-            lcd_switch: null,
-          },
-        });
-      }
-    } finally {
-      setBusy(false);
+    if (gear === "auto") {
+      await onOverride({ clear: true });
+    } else if (gear === "off") {
+      await onOverride({
+        mode: overrideMode,
+        minutes: 30,
+        action: {
+          cooling: { kind: "FanOff" },
+          max_rpm_cap: null,
+          rgb_switch: null,
+          rgb_effect: null,
+          lcd_switch: null,
+        },
+      });
+    } else {
+      await onOverride({
+        mode: overrideMode,
+        minutes: 30,
+        action: {
+          cooling: { kind: "Gear", value: gear },
+          max_rpm_cap: null,
+          rgb_switch: null,
+          rgb_effect: null,
+          lcd_switch: null,
+        },
+      });
     }
   };
 
@@ -367,12 +658,20 @@ export const DashboardView: React.FC<Props> = ({
                         }
                   }
                 >
-                  <span
-                    className="w-1.5 h-1.5 rounded-full"
-                    style={{
-                      backgroundColor: dev.connected ? "var(--sb-accent)" : "var(--sb-danger)",
-                    }}
-                  />
+                  <span className="relative flex w-1.5 h-1.5">
+                    {dev.connected && (
+                      <span
+                        className="sb-pulse-ring absolute inset-0 rounded-full"
+                        style={{ backgroundColor: "var(--sb-accent)" }}
+                      />
+                    )}
+                    <span
+                      className="relative inline-flex w-1.5 h-1.5 rounded-full"
+                      style={{
+                        backgroundColor: dev.connected ? "var(--sb-accent)" : "var(--sb-danger)",
+                      }}
+                    />
+                  </span>
                   {dev.connected
                     ? t(lang, "已连接", "Connected")
                     : t(lang, "未连接", "Offline")}
@@ -479,9 +778,8 @@ export const DashboardView: React.FC<Props> = ({
 
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
               <button
-                disabled={busy}
                 onClick={() => handleQuickGear("auto")}
-                className="h-[46px] px-2 rounded-md text-left flex flex-col justify-center transition-colors cursor-pointer disabled:opacity-50"
+                className="sb-gear-btn h-[46px] px-2 rounded-md text-left flex flex-col justify-center cursor-pointer"
                 style={
                   !ev?.manual_override_active
                     ? {
@@ -520,9 +818,8 @@ export const DashboardView: React.FC<Props> = ({
                 return (
                   <button
                     key={g}
-                    disabled={busy}
                     onClick={() => handleQuickGear(g)}
-                    className="h-[46px] px-2 rounded-md text-left flex flex-col justify-center transition-colors cursor-pointer disabled:opacity-50"
+                    className="sb-gear-btn h-[46px] px-2 rounded-md text-left flex flex-col justify-center cursor-pointer"
                     style={
                       isActive
                         ? {
@@ -554,9 +851,8 @@ export const DashboardView: React.FC<Props> = ({
               })}
 
               <button
-                disabled={busy}
                 onClick={() => handleQuickGear("off")}
-                className="h-[46px] px-2 rounded-md text-left flex flex-col justify-center transition-colors cursor-pointer disabled:opacity-50"
+                className="sb-gear-btn h-[46px] px-2 rounded-md text-left flex flex-col justify-center cursor-pointer"
                 style={
                   ev?.manual_override_active &&
                   ev.resolved_action.cooling?.kind === "FanOff"
@@ -780,8 +1076,8 @@ export const DashboardView: React.FC<Props> = ({
         </div>
       </section>
 
-      {/* Subtle sensor hint when CPU temp source is not configured */}
-      {tel && tel.cpu_temp_c == null && (
+      {/* Subtle sensor hint when CPU package temp source is unavailable or ACPI fallback */}
+      {tel && (tel.cpu_temp_c == null || tel.cpu_temp_source === "Windows ACPI") && (
         <div
           className="rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]"
           style={{
@@ -791,19 +1087,46 @@ export const DashboardView: React.FC<Props> = ({
         >
           <span className="inline-flex items-center gap-2 sb-text-2">
             <Info className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--sb-muted)" }} />
-            {t(
-              lang,
-              "未检测到 HWiNFO64 共享内存或 LHM 接口，温控曲线当前仅依据 GPU 温度运行。",
-              "No HWiNFO64 shared memory or LHM endpoint found; curves currently use GPU temperature.",
-            )}
+            {tel.cpu_temp_c == null
+              ? t(
+                  lang,
+                  "未检测到 HWiNFO64 共享内存或 LHM 接口，温控曲线当前仅依据 GPU 温度运行。",
+                  "No HWiNFO64 shared memory or LHM endpoint found; curves currently use GPU temperature.",
+                )
+              : t(
+                  lang,
+                  "当前显示为 Windows ACPI 温区兜底值（部分机型读数固定或变化缓慢）；如需精确 CPU 封装温度，请开启 HWiNFO64 共享内存、LHM 或以管理员身份运行。",
+                  "Showing Windows ACPI thermal zone fallback (some laptops report a static zone); enable HWiNFO64 Shared Memory, LHM, or run as Administrator for exact CPU package temp.",
+                )}
           </span>
-          <button
-            onClick={onOpenSettings}
-            className="sb-btn-ghost !h-6 text-[11px]"
-            style={{ color: "var(--sb-accent)" }}
-          >
-            {t(lang, "前往设置", "Configure")}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {!status.is_elevated && isTauri() && (
+              <button
+                disabled={elevating}
+                onClick={async () => {
+                  setElevating(true);
+                  try {
+                    await onRestartAsAdmin();
+                  } catch {
+                    // User cancelled UAC or launch failed; keep running smoothly
+                  } finally {
+                    setElevating(false);
+                  }
+                }}
+                className="sb-btn-secondary !h-7 !px-2.5 text-[11px]"
+              >
+                <Shield className="w-3 h-3" style={{ color: "var(--sb-accent)" }} />
+                {t(lang, "以管理员身份重启", "Restart as Admin")}
+              </button>
+            )}
+            <button
+              onClick={onOpenSettings}
+              className="sb-btn-ghost !h-6 text-[11px]"
+              style={{ color: "var(--sb-accent)" }}
+            >
+              {t(lang, "前往设置", "Configure")}
+            </button>
+          </div>
         </div>
       )}
     </div>

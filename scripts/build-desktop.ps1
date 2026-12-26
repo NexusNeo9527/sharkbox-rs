@@ -6,11 +6,15 @@ Write-Host "Building SharkBox RS frontend..." -ForegroundColor Cyan
 Push-Location "$repoRoot\apps\desktop"
 if (-not (Test-Path "node_modules")) { npm install }
 npm run build
+if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
 Pop-Location
 
-Write-Host "Building SharkBox RS Tauri desktop release binary (MSVC)..." -ForegroundColor Cyan
+Write-Host "Building SharkBox RS Tauri desktop release binary (MSVC, custom-protocol)..." -ForegroundColor Cyan
 Push-Location "$repoRoot"
-cargo build --release -p sharkbox-desktop -p bs-cli
+cargo build --release -p sharkbox-desktop --features custom-protocol
+if ($LASTEXITCODE -ne 0) { throw "cargo build sharkbox-desktop failed" }
+cargo build --release -p bs-cli
+if ($LASTEXITCODE -ne 0) { throw "cargo build bs-cli failed" }
 Pop-Location
 
 $desktopExe = Join-Path $repoRoot "target\release\sharkbox-desktop.exe"

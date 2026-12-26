@@ -68,6 +68,7 @@ pub struct TelemetryCollector {
     disks: Disks,
     networks: Networks,
     components: Components,
+    cpu_reader: cpu_temp::CpuTempReader,
     nvml: NvmlMonitor,
     last_net_instant: Instant,
     lhm_url: Option<String>,
@@ -81,12 +82,14 @@ impl TelemetryCollector {
         let disks = Disks::new_with_refreshed_list();
         let networks = Networks::new_with_refreshed_list();
         let components = Components::new_with_refreshed_list();
+        let cpu_reader = cpu_temp::CpuTempReader::new();
         let nvml = NvmlMonitor::new();
         Self {
             sys,
             disks,
             networks,
             components,
+            cpu_reader,
             nvml,
             last_net_instant: Instant::now(),
             lhm_url,
@@ -112,7 +115,8 @@ impl TelemetryCollector {
 
         let cpu_load_pct = self.sys.global_cpu_usage();
         let (cpu_temp_c, cpu_temp_source) =
-            cpu_temp::read_cpu_temp_hybrid(self.lhm_url.as_deref(), &mut self.components);
+            self.cpu_reader
+                .read(self.lhm_url.as_deref(), &mut self.components);
 
         let gpu = self.nvml.read();
         let mem_total = self.sys.total_memory() as f64;

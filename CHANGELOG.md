@@ -5,6 +5,19 @@ All notable changes to **SharkBox RS** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-26
+
+### Added
+- **5-tier native Windows CPU temperature detection**: `HWiNFO64` shared memory → optional `LibreHardwareMonitor` HTTP JSON → native COM WMI (`LHM WMI`, `OHM WMI`, and `Lenovo WMI` `LENOVO_GAMEZONE_DATA::GetCPUTemp` when elevated) → improved `sysinfo::Components` → zero-admin Win32 PDH `\Thermal Zone Information` fallback (`Windows ACPI`).
+- **One-click "Restart as Administrator"** (`ShellExecuteW("runas")`) in the Dashboard temperature hint banner and System Settings, plus live `is_elevated` status badge and clean BLE GATT release before exit.
+- **Optional silent elevated Windows startup** via Task Scheduler (`schtasks /RL HIGHEST`, hidden window) when running elevated.
+- **Hardware-instrument animated Tachometer & dashboard polish**: `requestAnimationFrame` damped RPM readout, 41 calibrated ticks, emerald→amber→crimson gradient arc, rotating target caret & dashed target-delta arc, RPM-proportional spinning 5-blade rotor, smooth cubic Bézier sparklines with live pulsing endpoints, and `prefers-reduced-motion` support.
+
+### Fixed
+- **Instant event-driven gear/mode switching**: decoupled blocking `sysinfo`/process/NVML polling onto a dedicated OS thread, added `Notify` wakeup + live `DeviceSnapshot` reads in `EngineHandle::status()`, lowered UI polling to `400ms` (with timestamp-deduplicated 60s sparklines), removed button lockouts on rapid gear clicks, sent `set_fan_switch(true)` when resuming from `FanOff`, and updated `last_applied_*` only after successful writes.
+- **Standalone desktop build embedding**: added `custom-protocol` feature to `apps/desktop/src-tauri/Cargo.toml` and enabled it in `scripts/build-desktop.ps1` so standalone builds embed `apps/desktop/dist` instead of attempting to load `http://localhost:5173`.
+- **Installer staging cleanup**: `scripts/build-installer.ps1` clears stale `.msi`/`.exe` files from `target\release\bundle` before bundling.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added
@@ -35,4 +48,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RGB lighting controls, LCD power toggle, periodic telemetry push (`0x07 IssueSystemInfo`), system tray integration, and local Axum REST API (`127.0.0.1:28920`).
 - Bilingual UI (`zh-CN` / `en-US`) with Dark & Light themes.
 
+[0.2.1]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.1
 [0.2.0]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.0

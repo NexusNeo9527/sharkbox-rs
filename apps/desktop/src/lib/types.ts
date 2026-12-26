@@ -293,6 +293,7 @@ export interface EngineStatus {
   history: SwitchEvent[];
   audio_level?: number;
   wallpaper_upload?: WallpaperUploadState;
+  is_elevated?: boolean;
 }
 
 export interface GeneralSettings {
@@ -301,6 +302,7 @@ export interface GeneralSettings {
   temp_unit: string;
   close_to_tray: boolean;
   launch_on_startup: boolean;
+  launch_as_admin?: boolean;
   lcd_push_enabled: boolean;
   lcd_push_interval_ms: number;
   lhm_url: string | null;

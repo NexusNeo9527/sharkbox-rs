@@ -37,6 +37,8 @@ pub struct GeneralSettings {
     pub temp_unit: String,
     pub close_to_tray: bool,
     pub launch_on_startup: bool,
+    #[serde(default)]
+    pub launch_as_admin: bool,
     pub lcd_push_enabled: bool,
     pub lcd_push_interval_ms: u64,
     pub lhm_url: Option<String>,
@@ -58,6 +60,7 @@ impl Default for GeneralSettings {
             temp_unit: "C".into(),
             close_to_tray: true,
             launch_on_startup: false,
+            launch_as_admin: false,
             lcd_push_enabled: true,
             lcd_push_interval_ms: 2000,
             lhm_url: None,

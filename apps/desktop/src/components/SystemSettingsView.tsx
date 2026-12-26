@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Check, Download, ExternalLink, RefreshCw, Save, Upload } from "lucide-react";
+import { Check, Download, ExternalLink, RefreshCw, Save, Shield, ShieldCheck, Upload } from "lucide-react";
 import type { AppConfig, HardwareSpecs, TransportPreference, UpdateCheckResult } from "../lib/types";
-import { api } from "../lib/api";
+import { api, isTauri } from "../lib/api";
 import { t } from "../lib/i18n";
 import { SelectField, Switch } from "./ui";
 
@@ -11,6 +11,8 @@ interface Props {
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
   updateResult: UpdateCheckResult | null;
   onUpdateResult: (res: UpdateCheckResult | null) => void;
+  isElevated: boolean;
+  onRestartAsAdmin: () => Promise<{ ok: boolean }>;
 }
 
 export const SystemSettingsView: React.FC<Props> = ({
@@ -19,10 +21,14 @@ export const SystemSettingsView: React.FC<Props> = ({
   onSaveConfig,
   updateResult,
   onUpdateResult,
+  isElevated,
+  onRestartAsAdmin,
 }) => {
   const lang = config.general.language;
   const [draft, setDraft] = useState<AppConfig>(config);
   const [saved, setSaved] = useState(false);
+  const [saveErr, setSaveErr] = useState<string | null>(null);
+  const [elevating, setElevating] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateErr, setUpdateErr] = useState<string | null>(null);
 
@@ -46,9 +52,14 @@ export const SystemSettingsView: React.FC<Props> = ({
   const dirty = JSON.stringify(draft) !== JSON.stringify(config);
 
   const handleSave = async () => {
-    await onSaveConfig(draft);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1800);
+    setSaveErr(null);
+    try {
+      await onSaveConfig(draft);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1800);
+    } catch (e) {
+      setSaveErr(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const handleExport = () => {
@@ -215,6 +226,19 @@ export const SystemSettingsView: React.FC<Props> = ({
           {t(lang, "偏好设置", "Preferences")}
         </div>
 
+        {saveErr && (
+          <div
+            className="mx-5 mt-4 rounded-md px-3 py-2 text-[12px]"
+            style={{
+              backgroundColor: "var(--sb-danger-soft)",
+              border: "1px solid var(--sb-danger-border)",
+              color: "var(--sb-danger)",
+            }}
+          >
+            {saveErr}
+          </div>
+        )}
+
         <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <span className="text-[11.5px] font-medium sb-text-2 block">
@@ -363,6 +387,129 @@ export const SystemSettingsView: React.FC<Props> = ({
               />
             </div>
           </div>
+
+          <div
+            className={`sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 ${
+              draft.general.launch_on_startup && isElevated
+                ? "cursor-pointer"
+                : "opacity-70"
+            }`}
+            onClick={() => {
+              if (!draft.general.launch_on_startup || !isElevated) return;
+              setDraft({
+                ...draft,
+                general: {
+                  ...draft.general,
+                  launch_as_admin: !(draft.general.launch_as_admin ?? false),
+                },
+              });
+            }}
+          >
+            <div className="min-w-0">
+              <span className="text-[12.5px] block">
+                {t(
+                  lang,
+                  "开机时以管理员权限静默启动 (无 UAC 弹窗)",
+                  "Silent elevated startup (skip UAC prompt)",
+                )}
+              </span>
+              {!isElevated && (
+                <span className="text-[11px] sb-muted block mt-0.5">
+                  {t(
+                    lang,
+                    "请先以管理员身份重启后开启",
+                    "Restart as Administrator first to enable",
+                  )}
+                </span>
+              )}
+            </div>
+            <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
+              <Switch
+                checked={draft.general.launch_as_admin ?? false}
+                disabled={!draft.general.launch_on_startup || !isElevated}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    general: { ...draft.general, launch_as_admin: checked },
+                  })
+                }
+                label={t(
+                  lang,
+                  "开机时以管理员权限静默启动",
+                  "Silent elevated startup",
+                )}
+              />
+            </div>
+          </div>
+
+          <div className="sb-inset px-3.5 py-2.5 md:col-span-2 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {isElevated ? (
+                <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: "var(--sb-accent)" }} />
+              ) : (
+                <Shield className="w-4 h-4 shrink-0" style={{ color: "var(--sb-muted)" }} />
+              )}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-[12.5px] font-medium">
+                    {t(lang, "权限与精确 CPU 温度", "Elevation & CPU Temperature")}
+                  </span>
+                  <span
+                    className="inline-flex items-center h-5 px-1.5 rounded text-[10.5px] font-medium"
+                    style={
+                      isElevated
+                        ? {
+                            backgroundColor: "var(--sb-accent-soft)",
+                            color: "var(--sb-accent)",
+                            border: "1px solid var(--sb-accent-border)",
+                          }
+                        : {
+                            backgroundColor: "var(--sb-panel)",
+                            color: "var(--sb-text-2)",
+                            border: "1px solid var(--sb-border)",
+                          }
+                    }
+                  >
+                    {isElevated
+                      ? t(lang, "管理员模式", "Administrator")
+                      : t(lang, "普通权限", "Standard User")}
+                  </span>
+                </div>
+                <p className="text-[11px] sb-muted mt-0.5">
+                  {isElevated
+                    ? t(
+                        lang,
+                        "已启用管理员权限，可直接读取 OEM WMI（如联想 Lenovo WMI）精确 CPU 温度，并可配置静默提权自启。",
+                        "Running elevated; native OEM WMI CPU temperature (e.g. Lenovo WMI) and silent elevated startup are available.",
+                      )
+                    : t(
+                        lang,
+                        "普通权限下部分笔记本 WMI 温区会被系统拒绝访问；以管理员身份重启可启用精确 CPU 温度与静默提权自启。",
+                        "Some laptop WMI thermal sensors require elevation; restart as Administrator for exact CPU temperature and silent elevated startup.",
+                      )}
+                </p>
+              </div>
+            </div>
+            {!isElevated && isTauri() && (
+              <button
+                disabled={elevating}
+                onClick={async () => {
+                  setElevating(true);
+                  try {
+                    await onRestartAsAdmin();
+                  } catch {
+                    // User cancelled UAC prompt
+                  } finally {
+                    setElevating(false);
+                  }
+                }}
+                className="sb-btn-secondary shrink-0"
+              >
+                <Shield className="w-3.5 h-3.5" style={{ color: "var(--sb-accent)" }} />
+                {t(lang, "以管理员身份重启", "Restart as Admin")}
+              </button>
+            )}
+          </div>
         </div>
 
         <div
@@ -389,14 +536,14 @@ export const SystemSettingsView: React.FC<Props> = ({
           }}
         >
           <span>{t(lang, "版本与更新", "Version & Updates")}</span>
-          <span className="sb-mono">v{updateResult?.current_version ?? "0.2.0"}</span>
+          <span className="sb-mono">v{updateResult?.current_version ?? "0.2.1"}</span>
         </div>
 
         <div className="p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 text-[12px]">
               <div className="font-medium">
-                SharkBox RS <span className="sb-mono sb-text-2">v{updateResult?.current_version ?? "0.2.0"}</span>
+                SharkBox RS <span className="sb-mono sb-text-2">v{updateResult?.current_version ?? "0.2.1"}</span>
               </div>
               <p className="text-[11.5px] sb-muted">
                 {t(

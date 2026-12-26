@@ -55,6 +55,9 @@ export function formatSensorSource(source: string | null | undefined, lang: stri
   if (!source || source === "Unavailable" || source === "None") {
     return lang === "en-US" ? "Not detected" : "未接入";
   }
+  if (source === "Windows ACPI") {
+    return lang === "en-US" ? "ACPI Zone" : "ACPI 温区";
+  }
   return source;
 }
 

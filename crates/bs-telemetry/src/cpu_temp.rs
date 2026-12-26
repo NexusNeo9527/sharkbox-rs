@@ -1,36 +1,386 @@
 use std::ffi::CStr;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sysinfo::Components;
-use windows::core::w;
+use windows::core::{w, BSTR, PCWSTR, VARIANT};
 use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+};
 use windows::Win32::System::Memory::{
     MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ,
 };
+use windows::Win32::System::Performance::{
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+    PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA,
+};
+use windows::Win32::System::Wmi::{
+    IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
+    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+};
+
+const RPC_C_AUTHN_WINNT: u32 = 10;
+const RPC_C_AUTHZ_NONE: u32 = 0;
+
+/// Converts a Windows PDH Thermal Zone Kelvin reading into Celsius.
+/// `High Precision Temperature` is reported in tenths of a Kelvin (e.g. `3010` = `27.85°C`);
+/// standard `Temperature` is whole Kelvin (e.g. `320` = `46.85°C`).
+pub fn kelvin_counter_to_celsius(raw: f64, high_precision: bool) -> Option<f32> {
+    if !raw.is_finite() || raw <= 0.0 {
+        return None;
+    }
+    let c = if high_precision || raw > 1000.0 {
+        (raw / 10.0 - 273.15) as f32
+    } else {
+        (raw - 273.15) as f32
+    };
+    if (1.0..=125.0).contains(&c) {
+        Some(c)
+    } else {
+        None
+    }
+}
+
+/// Persistent Win32 PDH reader for `\Thermal Zone Information(*)\High Precision Temperature`
+/// (readable without Administrator privileges on Windows 10/11).
+pub struct PdhThermalReader {
+    query: isize,
+    counter: isize,
+    high_precision: bool,
+}
+
+impl PdhThermalReader {
+    pub fn new() -> Option<Self> {
+        unsafe {
+            let mut query: isize = 0;
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
+                return None;
+            }
+            let mut counter: isize = 0;
+            let hp = PdhAddEnglishCounterW(
+                query,
+                w!("\\Thermal Zone Information(*)\\High Precision Temperature"),
+                0,
+                &mut counter,
+            );
+            let high_precision = if hp == 0 {
+                true
+            } else {
+                let std_st = PdhAddEnglishCounterW(
+                    query,
+                    w!("\\Thermal Zone Information(*)\\Temperature"),
+                    0,
+                    &mut counter,
+                );
+                if std_st != 0 {
+                    let _ = PdhCloseQuery(query);
+                    return None;
+                }
+                false
+            };
+            Some(Self {
+                query,
+                counter,
+                high_precision,
+            })
+        }
+    }
+
+    pub fn read_max_celsius(&mut self) -> Option<f32> {
+        unsafe {
+            if PdhCollectQueryData(self.query) != 0 {
+                return None;
+            }
+            let mut buf_size: u32 = 0;
+            let mut item_count: u32 = 0;
+            let st = PdhGetFormattedCounterArrayW(
+                self.counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                None,
+            );
+            if st != PDH_MORE_DATA || buf_size == 0 {
+                return None;
+            }
+            // Allocate as Vec<u64> so alignment satisfies PDH_FMT_COUNTERVALUE_ITEM_W on x64.
+            let mut aligned = vec![0u64; (buf_size as usize).div_ceil(8)];
+            let ptr = aligned.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+            let st2 = PdhGetFormattedCounterArrayW(
+                self.counter,
+                PDH_FMT_DOUBLE,
+                &mut buf_size,
+                &mut item_count,
+                Some(ptr),
+            );
+            if st2 != 0 || item_count == 0 {
+                return None;
+            }
+            let items = std::slice::from_raw_parts(ptr, item_count as usize);
+            let mut best: Option<f32> = None;
+            for item in items {
+                if item.FmtValue.CStatus != 0 {
+                    continue;
+                }
+                let raw = item.FmtValue.Anonymous.doubleValue;
+                if let Some(c) = kelvin_counter_to_celsius(raw, self.high_precision) {
+                    best = Some(best.map_or(c, |prev| prev.max(c)));
+                }
+            }
+            best
+        }
+    }
+}
+
+impl Drop for PdhThermalReader {
+    fn drop(&mut self) {
+        if self.query != 0 {
+            unsafe {
+                let _ = PdhCloseQuery(self.query);
+            }
+        }
+    }
+}
+
+struct WmiSource {
+    services: Option<IWbemServices>,
+    last_attempt: Option<Instant>,
+}
+
+impl Default for WmiSource {
+    fn default() -> Self {
+        Self {
+            services: None,
+            last_attempt: None,
+        }
+    }
+}
+
+impl WmiSource {
+    fn ensure_connected(&mut self, namespace: &str) -> Option<&IWbemServices> {
+        if self.services.is_some() {
+            return self.services.as_ref();
+        }
+        // Rate-limit retries on missing/access-denied namespaces to once every 30s.
+        if let Some(prev) = self.last_attempt {
+            if prev.elapsed() < Duration::from_secs(30) {
+                return None;
+            }
+        }
+        self.last_attempt = Some(Instant::now());
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let locator: IWbemLocator =
+                CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
+            let svc = locator
+                .ConnectServer(
+                    &BSTR::from(namespace),
+                    &BSTR::default(),
+                    &BSTR::default(),
+                    &BSTR::default(),
+                    0,
+                    &BSTR::default(),
+                    None,
+                )
+                .ok()?;
+            let _ = CoSetProxyBlanket(
+                &svc,
+                RPC_C_AUTHN_WINNT,
+                RPC_C_AUTHZ_NONE,
+                PCWSTR::null(),
+                RPC_C_AUTHN_LEVEL_CALL,
+                RPC_C_IMP_LEVEL_IMPERSONATE,
+                None,
+                EOAC_NONE,
+            );
+            self.services = Some(svc);
+        }
+        self.services.as_ref()
+    }
+
+    fn invalidate(&mut self) {
+        self.services = None;
+    }
+}
+
+fn variant_to_f32(v: &VARIANT) -> Option<f32> {
+    if let Ok(x) = f64::try_from(v) {
+        return Some(x as f32);
+    }
+    if let Ok(x) = i32::try_from(v) {
+        return Some(x as f32);
+    }
+    if let Ok(x) = u32::try_from(v) {
+        return Some(x as f32);
+    }
+    if let Ok(x) = i16::try_from(v) {
+        return Some(x as f32);
+    }
+    if let Ok(x) = u16::try_from(v) {
+        return Some(x as f32);
+    }
+    if let Ok(x) = i64::try_from(v) {
+        return Some(x as f32);
+    }
+    if let Ok(x) = u64::try_from(v) {
+        return Some(x as f32);
+    }
+    if let Ok(b) = BSTR::try_from(v) {
+        return b.to_string().trim().parse::<f32>().ok();
+    }
+    None
+}
+
+fn variant_to_string(v: &VARIANT) -> Option<String> {
+    BSTR::try_from(v).ok().map(|b| b.to_string())
+}
+
+fn query_hwmon_wmi_cpu_temp(svc: &IWbemServices) -> Result<Option<f32>, ()> {
+    unsafe {
+        let enumerator = svc
+            .ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from("SELECT Name, Value FROM Sensor WHERE SensorType='Temperature'"),
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None,
+            )
+            .map_err(|_| ())?;
+
+        let mut best_pkg: Option<f32> = None;
+        let mut best_core: Option<f32> = None;
+        loop {
+            let mut objs: [Option<IWbemClassObject>; 1] = [None];
+            let mut returned: u32 = 0;
+            let hr = enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned);
+            if hr.is_err() || returned == 0 {
+                break;
+            }
+            if let Some(obj) = objs[0].take() {
+                let mut name_v = VARIANT::default();
+                let mut val_v = VARIANT::default();
+                let name_ok = obj.Get(w!("Name"), 0, &mut name_v, None, None).is_ok();
+                let val_ok = obj.Get(w!("Value"), 0, &mut val_v, None, None).is_ok();
+                if name_ok && val_ok {
+                    let name = variant_to_string(&name_v)
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if let Some(t) = variant_to_f32(&val_v) {
+                        if (1.0..=125.0).contains(&t) {
+                            if name.contains("cpu package")
+                                || name.contains("tctl/tdie")
+                                || name.contains("cpu (tctl")
+                                || name.contains("cpu die")
+                                || name.contains("core average")
+                            {
+                                best_pkg = Some(t);
+                                break;
+                            } else if name.contains("core max")
+                                || name.contains("cpu core")
+                                || name == "cpu"
+                            {
+                                best_core = Some(best_core.map_or(t, |p| p.max(t)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(best_pkg.or(best_core))
+    }
+}
+
+fn query_lenovo_wmi_cpu_temp(svc: &IWbemServices) -> Result<Option<f32>, ()> {
+    unsafe {
+        let enumerator = svc
+            .ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from("SELECT __RELPATH FROM LENOVO_GAMEZONE_DATA"),
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None,
+            )
+            .map_err(|_| ())?;
+
+        let mut objs: [Option<IWbemClassObject>; 1] = [None];
+        let mut returned: u32 = 0;
+        let hr = enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned);
+        if hr.is_err() || returned == 0 {
+            return Ok(None);
+        }
+        let Some(obj) = objs[0].take() else {
+            return Ok(None);
+        };
+        let mut relpath_v = VARIANT::default();
+        if obj.Get(w!("__RELPATH"), 0, &mut relpath_v, None, None).is_err() {
+            return Ok(None);
+        }
+        let Some(relpath) = variant_to_string(&relpath_v) else {
+            return Ok(None);
+        };
+
+        let mut out_params: Option<IWbemClassObject> = None;
+        svc.ExecMethod(
+            &BSTR::from(relpath.as_str()),
+            &BSTR::from("GetCPUTemp"),
+            Default::default(),
+            None,
+            None,
+            Some(&mut out_params),
+            None,
+        )
+        .map_err(|_| ())?;
+
+        if let Some(out) = out_params {
+            let mut data_v = VARIANT::default();
+            if out.Get(w!("Data"), 0, &mut data_v, None, None).is_ok() {
+                if let Some(t) = variant_to_f32(&data_v) {
+                    if (1.0..=125.0).contains(&t) {
+                        return Ok(Some(t));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[derive(Default)]
+pub struct WmiTempReader {
+    lhm: WmiSource,
+    ohm: WmiSource,
+    lenovo: WmiSource,
+}
+
+impl WmiTempReader {
+    pub fn read(&mut self) -> Option<(f32, &'static str)> {
+        if let Some(svc) = self.lhm.ensure_connected(r"root\LibreHardwareMonitor") {
+            match query_hwmon_wmi_cpu_temp(svc) {
+                Ok(Some(t)) => return Some((t, "LHM WMI")),
+                Ok(None) => {}
+                Err(()) => self.lhm.invalidate(),
+            }
+        }
+        if let Some(svc) = self.ohm.ensure_connected(r"root\OpenHardwareMonitor") {
+            match query_hwmon_wmi_cpu_temp(svc) {
+                Ok(Some(t)) => return Some((t, "OHM WMI")),
+                Ok(None) => {}
+                Err(()) => self.ohm.invalidate(),
+            }
+        }
+        if let Some(svc) = self.lenovo.ensure_connected(r"root\WMI") {
+            match query_lenovo_wmi_cpu_temp(svc) {
+                Ok(Some(t)) => return Some((t, "Lenovo WMI")),
+                Ok(None) => {}
+                Err(()) => self.lenovo.invalidate(),
+            }
+        }
+        None
+    }
+}
 
 /// Reads CPU temperature from HWiNFO64 shared memory (`Global\HWiNFO_SENS_SM2`).
-/// Header layout (HWiNFO v5+):
-/// - offset 0:  signature u32 (`0x53695748` = "HWiS")
-/// - offset 4:  version u32
-/// - offset 8:  revision u32
-/// - offset 12: poll_time i64
-/// - offset 20: sensor_section_offset u32
-/// - offset 24: sensor_element_size u32
-/// - offset 28: sensor_element_count u32
-/// - offset 32: reading_section_offset u32
-/// - offset 36: reading_element_size u32
-/// - offset 40: reading_element_count u32
-///
-/// Reading element layout (packed):
-/// - offset 0:   reading_type u32 (1 = Temp)
-/// - offset 4:   sensor_index u32
-/// - offset 8:   reading_id u32
-/// - offset 12:  label_orig [u8; 128]
-/// - offset 140: label_user [u8; 128]
-/// - offset 268: unit [u8; 16]
-/// - offset 284: value f64
 pub fn read_hwinfo_cpu_temp() -> Option<f32> {
     unsafe {
         let handle = OpenFileMappingW(FILE_MAP_READ.0, false, w!("Global\\HWiNFO_SENS_SM2")).ok()?;
@@ -68,7 +418,6 @@ pub fn read_hwinfo_cpu_temp() -> Option<f32> {
                 let entry = reading_off + i * reading_size;
                 let r_type = read_u32(entry);
                 if r_type != 1 {
-                    // 1 == SENSOR_TYPE_TEMP
                     continue;
                 }
                 let label_bytes = std::slice::from_raw_parts(base.add(entry + 12), 128);
@@ -149,35 +498,120 @@ fn find_lhm_cpu_temp(node: &serde_json::Value) -> Option<f32> {
     None
 }
 
-/// Hybrid CPU temperature query: HWiNFO64 shared memory -> optional LHM HTTP -> sysinfo.
+fn read_sysinfo_temp(components: &mut Components) -> Option<f32> {
+    components.refresh(false);
+    let mut best_cpu: Option<f32> = None;
+    let mut best_acpi: Option<f32> = None;
+    for c in components.iter() {
+        let label = c.label().to_ascii_lowercase();
+        let Some(t) = c.temperature() else { continue };
+        if !(1.0..=125.0).contains(&t) {
+            continue;
+        }
+        if label.contains("cpu")
+            || label.contains("package")
+            || label.contains("core")
+            || label.contains("tctl")
+            || label.contains("tdie")
+        {
+            best_cpu = Some(best_cpu.map_or(t, |p| p.max(t)));
+        } else if label.contains("acpi") || label.contains("thermal") || label.contains("tz") {
+            best_acpi = Some(best_acpi.map_or(t, |p| p.max(t)));
+        }
+    }
+    best_cpu.or(best_acpi)
+}
+
+/// Multi-tier native CPU temperature reader:
+/// 1. HWiNFO64 shared memory (`"HWiNFO64"`)
+/// 2. Optional LibreHardwareMonitor HTTP JSON (`"LibreHardwareMonitor"`)
+/// 3. Native WMI (`"LHM WMI"` / `"OHM WMI"` / `"Lenovo WMI"` when elevated)
+/// 4. `sysinfo::Components` (CPU/package labels first, then ACPI thermal zones) (`"sysinfo"`)
+/// 5. Win32 PDH `\Thermal Zone Information` (non-admin ACPI fallback) (`"Windows ACPI"`)
+pub struct CpuTempReader {
+    pdh: Option<PdhThermalReader>,
+    wmi: WmiTempReader,
+}
+
+impl Default for CpuTempReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CpuTempReader {
+    pub fn new() -> Self {
+        Self {
+            pdh: PdhThermalReader::new(),
+            wmi: WmiTempReader::default(),
+        }
+    }
+
+    pub fn read(
+        &mut self,
+        lhm_url: Option<&str>,
+        components: &mut Components,
+    ) -> (Option<f32>, String) {
+        if let Some(t) = read_hwinfo_cpu_temp() {
+            return (Some(t), "HWiNFO64".into());
+        }
+        if let Some(url) = lhm_url {
+            if !url.trim().is_empty() {
+                if let Some(t) = read_lhm_http_cpu_temp(url) {
+                    return (Some(t), "LibreHardwareMonitor".into());
+                }
+            }
+        }
+        if let Some((t, src)) = self.wmi.read() {
+            return (Some(t), src.into());
+        }
+        if let Some(t) = read_sysinfo_temp(components) {
+            return (Some(t), "sysinfo".into());
+        }
+        if let Some(ref mut pdh) = self.pdh {
+            if let Some(t) = pdh.read_max_celsius() {
+                return (Some(t), "Windows ACPI".into());
+            }
+        }
+        (None, "Unavailable".into())
+    }
+}
+
+/// Compatibility wrapper for one-shot CPU temperature probing.
 pub fn read_cpu_temp_hybrid(
     lhm_url: Option<&str>,
     components: &mut Components,
 ) -> (Option<f32>, String) {
-    if let Some(t) = read_hwinfo_cpu_temp() {
-        return (Some(t), "HWiNFO64".into());
+    let mut reader = CpuTempReader::new();
+    reader.read(lhm_url, components)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kelvin_counter_conversion_and_bounds() {
+        let hp = kelvin_counter_to_celsius(3010.0, true).expect("3010 decikelvin valid");
+        assert!((hp - 27.85).abs() < 0.05);
+
+        let std_k = kelvin_counter_to_celsius(320.0, false).expect("320 kelvin valid");
+        assert!((std_k - 46.85).abs() < 0.05);
+
+        let auto_hp = kelvin_counter_to_celsius(3282.0, false).expect("auto high precision");
+        assert!((auto_hp - 55.05).abs() < 0.05);
+
+        assert!(kelvin_counter_to_celsius(0.0, true).is_none());
+        assert!(kelvin_counter_to_celsius(f64::NAN, true).is_none());
+        assert!(kelvin_counter_to_celsius(5000.0, true).is_none());
+        assert!(kelvin_counter_to_celsius(200.0, false).is_none());
     }
-    if let Some(url) = lhm_url {
-        if !url.trim().is_empty() {
-            if let Some(t) = read_lhm_http_cpu_temp(url) {
-                return (Some(t), "LibreHardwareMonitor".into());
-            }
+
+    #[test]
+    fn pdh_reader_initializes_without_panic() {
+        let mut reader = PdhThermalReader::new();
+        if let Some(ref mut r) = reader {
+            let _ = r.read_max_celsius();
         }
     }
-    components.refresh(false);
-    let mut best: Option<f32> = None;
-    for c in components.iter() {
-        let label = c.label().to_ascii_lowercase();
-        if let Some(t) = c.temperature() {
-            if (0.0..=125.0).contains(&t)
-                && (label.contains("cpu") || label.contains("package") || label.contains("core"))
-            {
-                best = Some(best.map_or(t, |p| p.max(t)));
-            }
-        }
-    }
-    if let Some(t) = best {
-        return (Some(t), "sysinfo".into());
-    }
-    (None, "Unavailable".into())
 }

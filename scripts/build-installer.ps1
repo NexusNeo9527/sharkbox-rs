@@ -47,6 +47,13 @@ try {
     Pop-Location
 
     Write-Host "[3/4] Building Tauri installer bundles ($Bundles)..." -ForegroundColor Cyan
+    $bundleCleanRoot = Join-Path $repoRoot "target\release\bundle"
+    foreach ($sub in @("msi", "nsis")) {
+        $subDir = Join-Path $bundleCleanRoot $sub
+        if (Test-Path $subDir) {
+            Get-ChildItem $subDir -File | Where-Object { $_.Extension -in @('.msi', '.exe') } | Remove-Item -Force
+        }
+    }
     Push-Location (Join-Path $buildRoot "apps\desktop")
     npx tauri build --bundles $Bundles
     if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }

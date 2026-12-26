@@ -303,6 +303,9 @@ export interface GeneralSettings {
   close_to_tray: boolean;
   launch_on_startup: boolean;
   launch_as_admin?: boolean;
+  start_minimized?: boolean;
+  sleep_fan_off?: boolean;
+  global_hotkeys_enabled?: boolean;
   lcd_push_enabled: boolean;
   lcd_push_interval_ms: number;
   lhm_url: string | null;

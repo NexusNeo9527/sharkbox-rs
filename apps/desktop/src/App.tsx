@@ -327,10 +327,38 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-3 text-[12px] shrink-0">
+            {status?.telemetry?.cpu_temp_c != null && (
+              <span className="hidden sm:inline-flex items-center gap-1.5 sb-text-2">
+                <span className="sb-muted">CPU</span>
+                <span
+                  className="sb-mono font-medium"
+                  style={{
+                    color:
+                      status.telemetry.cpu_temp_c >= 85
+                        ? "var(--sb-danger)"
+                        : status.telemetry.cpu_temp_c >= 72
+                          ? "var(--sb-warn)"
+                          : "var(--sb-accent)",
+                  }}
+                >
+                  {formatTemp(status.telemetry.cpu_temp_c, tempUnit)}
+                </span>
+              </span>
+            )}
             {status?.telemetry?.gpu_temp_c != null && (
               <span className="hidden sm:inline-flex items-center gap-1.5 sb-text-2">
                 <span className="sb-muted">GPU</span>
-                <span className="sb-mono font-medium" style={{ color: "var(--sb-text)" }}>
+                <span
+                  className="sb-mono font-medium"
+                  style={{
+                    color:
+                      status.telemetry.gpu_temp_c >= 80
+                        ? "var(--sb-danger)"
+                        : status.telemetry.gpu_temp_c >= 70
+                          ? "var(--sb-warn)"
+                          : "var(--sb-text)",
+                  }}
+                >
                   {formatTemp(status.telemetry.gpu_temp_c, tempUnit)}
                 </span>
               </span>
@@ -415,6 +443,7 @@ export function App() {
               onReconnect={handleReconnect}
               onStopConflicts={handleStopConflicts}
               onOpenSettings={() => setTab("settings")}
+              onNavigateTab={(next) => setTab(next)}
               onRestartAsAdmin={() => api.restartAsAdmin()}
             />
           ) : tab === "cooling" ? (

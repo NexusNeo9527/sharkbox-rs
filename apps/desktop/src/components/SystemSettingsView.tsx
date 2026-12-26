@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, Download, ExternalLink, RefreshCw, Save, Shield, ShieldCheck, Upload } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, RefreshCw, Save, Shield, ShieldCheck, Upload } from "lucide-react";
 import type { AppConfig, HardwareSpecs, TransportPreference, UpdateCheckResult } from "../lib/types";
 import { api, isTauri } from "../lib/api";
 import { t } from "../lib/i18n";
@@ -29,8 +29,38 @@ export const SystemSettingsView: React.FC<Props> = ({
   const [saved, setSaved] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [elevating, setElevating] = useState(false);
+  const [diagCopied, setDiagCopied] = useState(false);
+  const [diagBusy, setDiagBusy] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateErr, setUpdateErr] = useState<string | null>(null);
+
+  const handleCopyDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      const data = await api.getDiagnostics();
+      await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
+      setDiagCopied(true);
+      setTimeout(() => setDiagCopied(false), 1800);
+    } finally {
+      setDiagBusy(false);
+    }
+  };
+
+  const handleExportDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      const data = await api.getDiagnostics();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "sharkbox-rs-diagnostics.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setDiagBusy(false);
+    }
+  };
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -442,6 +472,102 @@ export const SystemSettingsView: React.FC<Props> = ({
             </div>
           </div>
 
+          <div
+            className={`sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 ${
+              draft.general.launch_on_startup ? "cursor-pointer" : "opacity-70"
+            }`}
+            onClick={() => {
+              if (!draft.general.launch_on_startup) return;
+              setDraft({
+                ...draft,
+                general: {
+                  ...draft.general,
+                  start_minimized: !(draft.general.start_minimized ?? false),
+                },
+              });
+            }}
+          >
+            <span className="text-[12.5px]">
+              {t(lang, "开机自启时静默最小化到托盘", "Start minimized to tray on logon")}
+            </span>
+            <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
+              <Switch
+                checked={draft.general.start_minimized ?? false}
+                disabled={!draft.general.launch_on_startup}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    general: { ...draft.general, start_minimized: checked },
+                  })
+                }
+                label={t(lang, "开机自启时静默最小化到托盘", "Start minimized to tray on logon")}
+              />
+            </div>
+          </div>
+
+          <div
+            className="sb-inset h-11 px-3.5 flex items-center justify-between gap-3 cursor-pointer"
+            onClick={() =>
+              setDraft({
+                ...draft,
+                general: {
+                  ...draft.general,
+                  sleep_fan_off: !(draft.general.sleep_fan_off ?? true),
+                },
+              })
+            }
+          >
+            <span className="text-[12.5px]">
+              {t(lang, "系统休眠时自动停转风扇，唤醒后重连", "Stop fan on sleep & reconnect on wake")}
+            </span>
+            <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
+              <Switch
+                checked={draft.general.sleep_fan_off ?? true}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    general: { ...draft.general, sleep_fan_off: checked },
+                  })
+                }
+                label={t(lang, "系统休眠时自动停转风扇", "Stop fan on sleep")}
+              />
+            </div>
+          </div>
+
+          <div
+            className="sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer"
+            onClick={() =>
+              setDraft({
+                ...draft,
+                general: {
+                  ...draft.general,
+                  global_hotkeys_enabled: !(draft.general.global_hotkeys_enabled ?? true),
+                },
+              })
+            }
+          >
+            <div className="min-w-0">
+              <span className="text-[12.5px] block">
+                {t(lang, "全局快捷键切档", "Global Quick-Switch Hotkeys")}
+              </span>
+              <span className="text-[11px] sb-mono sb-muted block mt-0.5">
+                Ctrl+Alt+0 ({t(lang, "自动", "Auto")}) · Ctrl+Alt+1~4
+              </span>
+            </div>
+            <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
+              <Switch
+                checked={draft.general.global_hotkeys_enabled ?? true}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    general: { ...draft.general, global_hotkeys_enabled: checked },
+                  })
+                }
+                label={t(lang, "全局快捷键切档", "Global hotkeys")}
+              />
+            </div>
+          </div>
+
           <div className="sb-inset px-3.5 py-2.5 md:col-span-2 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               {isElevated ? (
@@ -513,16 +639,38 @@ export const SystemSettingsView: React.FC<Props> = ({
         </div>
 
         <div
-          className="px-5 py-3 flex items-center justify-between text-[11px]"
+          className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-[11px]"
           style={{
             backgroundColor: "var(--sb-panel-2)",
             borderTop: "1px solid var(--sb-border)",
           }}
         >
-          <span className="sb-muted">{t(lang, "本地控制 API", "Local Control API")}</span>
-          <span className="sb-mono sb-text-2">
-            http://127.0.0.1:{config.general.api_port}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="sb-muted">{t(lang, "本地控制 API", "Local Control API")}</span>
+            <span className="sb-mono sb-text-2">
+              http://127.0.0.1:{config.general.api_port}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleCopyDiagnostics}
+              disabled={diagBusy}
+              className="sb-btn-secondary !h-7 text-[11px]"
+            >
+              {diagCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+              {diagCopied
+                ? t(lang, "已复制诊断", "Copied")
+                : t(lang, "复制诊断摘要", "Copy Diagnostics")}
+            </button>
+            <button
+              onClick={handleExportDiagnostics}
+              disabled={diagBusy}
+              className="sb-btn-secondary !h-7 text-[11px]"
+            >
+              <Download className="w-3 h-3" />
+              {t(lang, "导出诊断 JSON", "Export Diagnostics")}
+            </button>
+          </div>
         </div>
       </section>
 
@@ -536,14 +684,14 @@ export const SystemSettingsView: React.FC<Props> = ({
           }}
         >
           <span>{t(lang, "版本与更新", "Version & Updates")}</span>
-          <span className="sb-mono">v{updateResult?.current_version ?? "0.2.1"}</span>
+          <span className="sb-mono">v{updateResult?.current_version ?? "0.2.2"}</span>
         </div>
 
         <div className="p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 text-[12px]">
               <div className="font-medium">
-                SharkBox RS <span className="sb-mono sb-text-2">v{updateResult?.current_version ?? "0.2.1"}</span>
+                SharkBox RS <span className="sb-mono sb-text-2">v{updateResult?.current_version ?? "0.2.2"}</span>
               </div>
               <p className="text-[11.5px] sb-muted">
                 {t(

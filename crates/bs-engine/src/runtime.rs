@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -72,6 +73,7 @@ pub fn is_process_elevated() -> bool {
 }
 
 /// Launches a new instance of the current executable with UAC elevation (`runas`).
+/// Passes `--elevated-handoff` so the child waits briefly for the parent's single-instance mutex.
 /// Returns `Err` if the user cancels the UAC prompt or launch fails.
 pub fn relaunch_as_admin() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -81,7 +83,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
             HWND::default(),
             w!("runas"),
             &exe_w,
-            PCWSTR::null(),
+            w!("--elevated-handoff"),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )
@@ -149,7 +151,19 @@ fn run_schtasks(args: &[&str]) -> Result<std::process::Output, String> {
         .map_err(|e| format!("无法执行 schtasks.exe: {e}"))
 }
 
-pub fn set_launch_on_startup(enabled: bool, as_admin: bool) -> Result<(), String> {
+fn format_startup_command(exe_path: &str, start_minimized: bool) -> String {
+    if start_minimized {
+        format!("\"{exe_path}\" --minimized")
+    } else {
+        format!("\"{exe_path}\"")
+    }
+}
+
+pub fn set_launch_on_startup(
+    enabled: bool,
+    as_admin: bool,
+    start_minimized: bool,
+) -> Result<(), String> {
     if !enabled {
         delete_run_registry_entry();
         let _ = run_schtasks(&["/Delete", "/TN", STARTUP_TASK_NAME, "/F"]);
@@ -157,7 +171,7 @@ pub fn set_launch_on_startup(enabled: bool, as_admin: bool) -> Result<(), String
     }
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe_str = format!("\"{}\"", exe.to_string_lossy());
+    let exe_str = format_startup_command(&exe.to_string_lossy(), start_minimized);
 
     if as_admin {
         let out = run_schtasks(&[
@@ -257,6 +271,8 @@ pub struct EngineHandle {
     latest_processes: Arc<RwLock<Vec<RunningProcess>>>,
     desired: Arc<RwLock<DesiredDeviceState>>,
     device_notify: Arc<Notify>,
+    show_window_notify: Arc<Notify>,
+    force_reconnect: Arc<AtomicBool>,
     rule_engine: Arc<Mutex<RuleEngine>>,
     curve_eval: Arc<Mutex<CurveEvaluator>>,
     specs: Arc<RwLock<Option<HardwareSpecs>>>,
@@ -298,6 +314,8 @@ impl EngineHandle {
             latest_processes: Arc::new(RwLock::new(Vec::new())),
             desired: Arc::new(RwLock::new(DesiredDeviceState::default())),
             device_notify: Arc::new(Notify::new()),
+            show_window_notify: Arc::new(Notify::new()),
+            force_reconnect: Arc::new(AtomicBool::new(false)),
             rule_engine: Arc::new(Mutex::new(RuleEngine::new())),
             curve_eval: Arc::new(Mutex::new(CurveEvaluator::new())),
             specs: Arc::new(RwLock::new(None)),
@@ -469,7 +487,11 @@ impl EngineHandle {
                 let tick_ms = now_ms();
                 let cfg = self.config.read().await.clone();
 
-                // Auto-connect / reconnect every 5s when disconnected (or immediately on hotplug).
+                if self.force_reconnect.swap(false, Ordering::SeqCst) {
+                    last_reconnect_attempt = 0;
+                }
+
+                // Auto-connect / reconnect every 5s when disconnected (or immediately on hotplug/wake).
                 let client_opt = self.client.read().await.clone();
                 let connected = if let Some(ref c) = client_opt {
                     c.snapshot_state().await.connected
@@ -787,6 +809,100 @@ impl EngineHandle {
         self.config.read().await.clone()
     }
 
+    /// Notifier signaled when a secondary launch requests showing the existing main window.
+    pub fn show_window_notifier(&self) -> Arc<Notify> {
+        Arc::clone(&self.show_window_notify)
+    }
+
+    /// Signals the desktop shell to restore and focus the main window.
+    pub fn request_show_window(&self) {
+        self.show_window_notify.notify_one();
+    }
+
+    /// Best-effort suspend hook: stops the cooler fan before the laptop enters sleep.
+    pub async fn handle_system_suspend(&self) {
+        let sleep_fan_off = self.config.read().await.general.sleep_fan_off;
+        if !sleep_fan_off {
+            return;
+        }
+        if let Some(client) = self.client.read().await.clone() {
+            match client.set_fan_switch(false).await {
+                Ok(()) => {
+                    *self.last_applied_rpm.lock().await = Some(0);
+                    info!("system suspending: cooler fan stopped");
+                }
+                Err(e) => warn!("system suspend fan-off failed: {e}"),
+            }
+        }
+    }
+
+    /// Resume hook: drops stale BLE/USB handle and triggers an immediate reconnect.
+    pub async fn handle_system_resume(&self) {
+        info!("system resumed: scheduling immediate cooler reconnect");
+        *self.last_applied_rpm.lock().await = None;
+        *self.last_applied_rgb_sw.lock().await = None;
+        *self.last_applied_lcd_sw.lock().await = None;
+        *self.last_applied_rgb_eff.lock().await = None;
+        self.disconnect_device().await;
+        self.force_reconnect.store(true, Ordering::SeqCst);
+        self.device_notify.notify_one();
+    }
+
+    /// Returns a sanitized diagnostic snapshot suitable for bug reports and GitHub Issues.
+    pub async fn diagnostics_report(&self) -> serde_json::Value {
+        let st = self.status().await;
+        let specs = self.specs.read().await.clone();
+        let cfg = self.config.read().await.clone();
+        let recent_history: Vec<_> = st.history.into_iter().take(10).collect();
+
+        serde_json::json!({
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "timestamp_ms": st.timestamp_ms,
+            "is_elevated": st.is_elevated,
+            "system": specs.as_ref().map(|s| serde_json::json!({
+                "os_name": s.os_name,
+                "cpu_brand": s.cpu_brand,
+                "cpu_cores": s.cpu_cores,
+                "gpu_name": s.gpu_name,
+                "gpu_driver": s.gpu_driver,
+                "mem_total_gb": s.mem_total_gb,
+            })),
+            "device": {
+                "connected": st.device.connected,
+                "model": st.device.model,
+                "transport_kind": st.device.transport_kind,
+                "firmware_version": st.device.firmware_version,
+                "current_rpm": st.device.current_rpm,
+                "last_heartbeat_ms": st.device.last_heartbeat_ms,
+                "last_error": st.device.last_error,
+            },
+            "telemetry": st.telemetry.as_ref().map(|t| serde_json::json!({
+                "cpu_load_pct": t.cpu_load_pct,
+                "cpu_temp_c": t.cpu_temp_c,
+                "cpu_temp_source": t.cpu_temp_source,
+                "gpu_load_pct": t.gpu_load_pct,
+                "gpu_temp_c": t.gpu_temp_c,
+                "mem_usage_pct": t.mem_usage_pct,
+                "power": t.power,
+            })),
+            "active_rule_summary": st.evaluation.as_ref().map(|e| e.summary.clone()),
+            "target_rpm": st.target_rpm,
+            "conflicts": st.conflicts,
+            "recent_history": recent_history,
+            "general_settings": {
+                "transport_preference": cfg.general.transport_preference,
+                "launch_on_startup": cfg.general.launch_on_startup,
+                "launch_as_admin": cfg.general.launch_as_admin,
+                "start_minimized": cfg.general.start_minimized,
+                "sleep_fan_off": cfg.general.sleep_fan_off,
+                "global_hotkeys_enabled": cfg.general.global_hotkeys_enabled,
+                "lcd_push_enabled": cfg.general.lcd_push_enabled,
+                "audio_sync_enabled": cfg.general.audio_sync_enabled,
+                "api_port": cfg.general.api_port,
+            },
+        })
+    }
+
     /// Immediately drops the active cooler client handle (releasing BLE GATT exclusivity).
     pub async fn disconnect_device(&self) {
         *self.client.write().await = None;
@@ -794,20 +910,29 @@ impl EngineHandle {
     }
 
     pub async fn update_config(&self, new_cfg: AppConfig) -> Result<AppConfig, ConfigError> {
-        let (prev_startup, prev_admin) = {
+        let (prev_startup, prev_admin, prev_min) = {
             let g = self.config.read().await;
-            (g.general.launch_on_startup, g.general.launch_as_admin)
+            (
+                g.general.launch_on_startup,
+                g.general.launch_as_admin,
+                g.general.start_minimized,
+            )
         };
         if prev_startup != new_cfg.general.launch_on_startup
             || prev_admin != new_cfg.general.launch_as_admin
+            || prev_min != new_cfg.general.start_minimized
         {
-            set_launch_on_startup(new_cfg.general.launch_on_startup, new_cfg.general.launch_as_admin)
-                .map_err(|e| {
-                    ConfigError::Io(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        e,
-                    ))
-                })?;
+            set_launch_on_startup(
+                new_cfg.general.launch_on_startup,
+                new_cfg.general.launch_as_admin,
+                new_cfg.general.start_minimized,
+            )
+            .map_err(|e| {
+                ConfigError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    e,
+                ))
+            })?;
         }
         new_cfg.save_atomic(&self.config_path)?;
         if let Ok(mut g) = self.lhm_url_shared.lock() {
@@ -1167,5 +1292,22 @@ mod tests {
             st_auto.evaluation.as_ref().map(|e| e.manual_override_active),
             Some(false)
         );
+    }
+
+    #[tokio::test]
+    async fn diagnostics_report_and_startup_command_formatting() {
+        let cmd_normal = format_startup_command(r"C:\Program Files\SharkBox RS\sharkbox-desktop.exe", false);
+        assert_eq!(cmd_normal, r#""C:\Program Files\SharkBox RS\sharkbox-desktop.exe""#);
+
+        let cmd_min = format_startup_command(r"C:\Program Files\SharkBox RS\sharkbox-desktop.exe", true);
+        assert_eq!(cmd_min, r#""C:\Program Files\SharkBox RS\sharkbox-desktop.exe" --minimized"#);
+
+        let tmp_cfg = std::env::temp_dir().join(format!("sharkbox-diag-test-{}.json", now_ms()));
+        let handle = EngineHandle::new(tmp_cfg);
+        let diag = handle.diagnostics_report().await;
+        assert_eq!(diag.get("app_version").and_then(|v| v.as_str()), Some(env!("CARGO_PKG_VERSION")));
+        assert!(diag.get("device").is_some());
+        assert!(diag.get("general_settings").is_some());
+        assert!(diag.get("is_elevated").is_some());
     }
 }

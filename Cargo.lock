@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "bs-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "bs-engine",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "bs-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "bs-protocol",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "bs-protocol"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "thiserror 2.0.24",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "bs-telemetry"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "chrono",
  "nvml-wrapper",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "bs-transport"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "bs-protocol",
  "serde",
@@ -3006,7 +3006,7 @@ dependencies = [
 
 [[package]]
 name = "sharkbox-desktop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "bs-engine",
  "bs-protocol",
@@ -3019,6 +3019,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows 0.58.0",
 ]
 
 [[package]]

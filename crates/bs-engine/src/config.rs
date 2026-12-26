@@ -39,6 +39,12 @@ pub struct GeneralSettings {
     pub launch_on_startup: bool,
     #[serde(default)]
     pub launch_as_admin: bool,
+    #[serde(default)]
+    pub start_minimized: bool,
+    #[serde(default = "default_true")]
+    pub sleep_fan_off: bool,
+    #[serde(default = "default_true")]
+    pub global_hotkeys_enabled: bool,
     pub lcd_push_enabled: bool,
     pub lcd_push_interval_ms: u64,
     pub lhm_url: Option<String>,
@@ -61,6 +67,9 @@ impl Default for GeneralSettings {
             close_to_tray: true,
             launch_on_startup: false,
             launch_as_admin: false,
+            start_minimized: false,
+            sleep_fan_off: true,
+            global_hotkeys_enabled: true,
             lcd_push_enabled: true,
             lcd_push_interval_ms: 2000,
             lhm_url: None,

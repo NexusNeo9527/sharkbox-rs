@@ -1,5 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::io::Write;
+use std::net::{SocketAddr, TcpStream};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
 use bs_engine::{
     serve_local_api, AppConfig, CoolingAction, EngineHandle, EngineStatus, LcdLayoutRequest,
     LcdWallpaperRequest, OverrideRequest, ProfileAction, RuleEvaluationResult, SimulationInput,
@@ -13,6 +18,212 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, State, WindowEvent};
 use tracing::{info, warn};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
+    TranslateMessage, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
+    WINDOW_EX_STYLE, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+};
+
+struct SingleInstanceGuard(Arc<Mutex<Option<isize>>>);
+
+impl SingleInstanceGuard {
+    fn release(&self) {
+        if let Ok(mut g) = self.0.lock() {
+            if let Some(raw) = g.take() {
+                unsafe {
+                    let _ = CloseHandle(HANDLE(raw as *mut core::ffi::c_void));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn acquire_single_instance(is_handoff: bool) -> Option<SingleInstanceGuard> {
+    let attempts = if is_handoff { 20 } else { 1 };
+    for _ in 0..attempts {
+        unsafe {
+            match CreateMutexW(None, false, w!("Local\\SharkBoxRS_SingleInstance")) {
+                Ok(handle) => {
+                    if GetLastError() == ERROR_ALREADY_EXISTS {
+                        let _ = CloseHandle(handle);
+                        if is_handoff {
+                            std::thread::sleep(Duration::from_millis(100));
+                            continue;
+                        }
+                        return None;
+                    }
+                    return Some(SingleInstanceGuard(Arc::new(Mutex::new(Some(
+                        handle.0 as isize,
+                    )))));
+                }
+                Err(_) => {
+                    if is_handoff {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn notify_existing_instance(port: u16) {
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
+        let req = format!(
+            "POST /api/window/show HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n"
+        );
+        let _ = stream.write_all(req.as_bytes());
+    }
+}
+
+static EVENT_CTX: OnceLock<(EngineHandle, tokio::runtime::Handle)> = OnceLock::new();
+
+unsafe extern "system" fn hidden_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_HOTKEY => {
+            if let Some((engine, rt)) = EVENT_CTX.get() {
+                let id = wparam.0 as i32;
+                let eng = engine.clone();
+                rt.spawn(async move {
+                    if !eng.get_config().await.general.global_hotkeys_enabled {
+                        return;
+                    }
+                    match id {
+                        100 => {
+                            eng.apply_override(OverrideRequest {
+                                clear: Some(true),
+                                action: None,
+                                mode: None,
+                                minutes: None,
+                            })
+                            .await;
+                        }
+                        101..=104 => {
+                            let gear = (id - 100) as u8;
+                            eng.apply_override(OverrideRequest {
+                                clear: Some(false),
+                                action: Some(ProfileAction {
+                                    cooling: Some(CoolingAction::Gear(gear)),
+                                    ..Default::default()
+                                }),
+                                mode: Some("until_rule_change".into()),
+                                minutes: None,
+                            })
+                            .await;
+                        }
+                        _ => {}
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            if let Some((engine, rt)) = EVENT_CTX.get() {
+                let event = wparam.0 as u32;
+                let eng = engine.clone();
+                match event {
+                    PBT_APMSUSPEND => {
+                        rt.spawn(async move {
+                            eng.handle_system_suspend().await;
+                        });
+                    }
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+                        rt.spawn(async move {
+                            eng.handle_system_resume().await;
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            LRESULT(1)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn spawn_win32_event_window(engine: EngineHandle, rt: tokio::runtime::Handle) {
+    let _ = EVENT_CTX.set((engine, rt));
+    let _ = std::thread::Builder::new()
+        .name("sb-win32-events".into())
+        .spawn(|| unsafe {
+            let hinst = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
+            let class_name = w!("SharkBoxRS_HiddenEventWindow");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(hidden_wnd_proc),
+                hInstance: hinst.into(),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+
+            // Must be a top-level hidden window (NOT HWND_MESSAGE) to receive WM_POWERBROADCAST.
+            let Ok(hwnd) = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                class_name,
+                w!("SharkBoxRS Events"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                0,
+                0,
+                HWND::default(),
+                None,
+                hinst,
+                None,
+            ) else {
+                warn!("failed to create hidden Win32 event window");
+                return;
+            };
+
+            let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+            let keys: [(i32, u32); 5] = [
+                (100, 0x30), // Ctrl+Alt+0 -> Auto
+                (101, 0x31), // Ctrl+Alt+1 -> Gear 1
+                (102, 0x32), // Ctrl+Alt+2 -> Gear 2
+                (103, 0x33), // Ctrl+Alt+3 -> Gear 3
+                (104, 0x34), // Ctrl+Alt+4 -> Gear 4
+            ];
+            for (id, vk) in keys {
+                if let Err(e) = RegisterHotKey(hwnd, id, mods, vk) {
+                    warn!(hotkey_id = id, err = %e, "global hotkey registration skipped");
+                }
+            }
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            for (id, _) in keys {
+                let _ = UnregisterHotKey(hwnd, id);
+            }
+        });
+}
 
 #[derive(Serialize)]
 struct OkResponse {
@@ -150,6 +361,11 @@ async fn check_for_updates(engine: State<'_, EngineHandle>) -> Result<UpdateChec
 }
 
 #[tauri::command]
+async fn get_diagnostics(engine: State<'_, EngineHandle>) -> Result<serde_json::Value, String> {
+    Ok(engine.diagnostics_report().await)
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<OkResponse, String> {
     if !url.starts_with("https://") {
         return Err("only https:// URLs are allowed".into());
@@ -165,14 +381,16 @@ fn open_external_url(url: String) -> Result<OkResponse, String> {
 async fn restart_as_admin(
     app: tauri::AppHandle,
     engine: State<'_, EngineHandle>,
+    instance_guard: State<'_, SingleInstanceGuard>,
 ) -> Result<OkResponse, String> {
     tokio::task::spawn_blocking(bs_engine::relaunch_as_admin)
         .await
         .map_err(|e| e.to_string())??;
     engine.disconnect_device().await;
+    instance_guard.release();
     let app_exit = app.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
         app_exit.exit(0);
     });
     Ok(OkResponse { ok: true })
@@ -207,7 +425,42 @@ fn quick_gear_override(handle: &EngineHandle, gear: Option<u8>) {
     });
 }
 
+fn format_tray_tooltip(st: &EngineStatus) -> String {
+    if !st.device.connected {
+        return "SharkBox RS · 散热器未连接".to_string();
+    }
+    let mut parts = Vec::new();
+    if let Some(ref tel) = st.telemetry {
+        if let Some(c) = tel.cpu_temp_c {
+            parts.push(format!("CPU {:.0}°C", c));
+        }
+        if let Some(g) = tel.gpu_temp_c {
+            parts.push(format!("GPU {:.0}°C", g));
+        }
+    }
+    if let Some(rpm) = st.device.current_rpm {
+        parts.push(format!("{rpm} RPM"));
+    }
+    if parts.is_empty() {
+        "SharkBox RS · 已连接".to_string()
+    } else {
+        format!("SharkBox RS · {}", parts.join(" | "))
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let is_handoff = args.iter().any(|a| a == "--elevated-handoff");
+    let start_minimized = args.iter().any(|a| a == "--minimized");
+
+    let cfg_path = AppConfig::default_path();
+    let initial_cfg = AppConfig::load_or_default(&cfg_path);
+
+    let Some(instance_guard) = acquire_single_instance(is_handoff) else {
+        notify_existing_instance(initial_cfg.general.api_port);
+        return;
+    };
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -216,21 +469,47 @@ fn main() {
         .with_target(false)
         .init();
 
-    let engine = EngineHandle::new(AppConfig::default_path());
+    let engine = EngineHandle::new(cfg_path);
     let engine_bg = engine.clone();
     let engine_api = engine.clone();
     let engine_tray = engine.clone();
+    let engine_tooltip = engine.clone();
+    let engine_show = engine.clone();
+    let engine_events = engine.clone();
     let engine_close = engine.clone();
 
     tauri::Builder::default()
+        .manage(instance_guard)
         .manage(engine)
         .setup(move |app| {
-            // Spawn background engine + local HTTP API
+            // Respect --minimized on silent startup.
+            if start_minimized {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+
+            // Spawn background engine + local HTTP API + Win32 sleep/hotkey listener.
             tauri::async_runtime::spawn(async move {
                 let port = engine_api.get_config().await.general.api_port;
                 let _bg = engine_bg.spawn_background();
+                spawn_win32_event_window(engine_events, tokio::runtime::Handle::current());
                 if let Err(e) = serve_local_api(engine_api, port).await {
                     warn!("local HTTP API exited: {e}");
+                }
+            });
+
+            // Restore & focus window when a secondary launch invokes POST /api/window/show.
+            let show_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let notifier = engine_show.show_window_notifier();
+                loop {
+                    notifier.notified().await;
+                    if let Some(w) = show_handle.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
                 }
             });
 
@@ -251,10 +530,11 @@ fn main() {
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("SharkBox RS — Black Shark Cooler")
+                .tooltip("SharkBox RS · 初始化中...")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -278,6 +558,7 @@ fn main() {
                     } = event
                     {
                         if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -287,7 +568,22 @@ fn main() {
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
-            tray_builder.build(app)?;
+            let tray = tray_builder.build(app)?;
+
+            // Dynamic tray tooltip updater (every 2s).
+            tauri::async_runtime::spawn(async move {
+                let mut last_tip = String::new();
+                loop {
+                    let st = engine_tooltip.status().await;
+                    let tip = format_tray_tooltip(&st);
+                    if tip != last_tip {
+                        let _ = tray.set_tooltip(Some(&tip));
+                        last_tip = tip;
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            });
+
             Ok(())
         })
         .on_window_event(move |window, event| {
@@ -319,6 +615,7 @@ fn main() {
             apply_lcd_layout,
             upload_lcd_wallpaper,
             check_for_updates,
+            get_diagnostics,
             open_external_url,
             restart_as_admin,
         ])

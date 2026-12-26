@@ -144,6 +144,9 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig }) =
   const isDefaultAc =
     draft.ac_default.cooling?.kind === "Curve" &&
     draft.ac_default.cooling.value === curve.id;
+  const isDefaultBattery =
+    draft.battery_default.cooling?.kind === "Curve" &&
+    draft.battery_default.cooling.value === curve.id;
 
   return (
     <div className="space-y-4">
@@ -162,6 +165,9 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig }) =
               const isDef =
                 draft.ac_default.cooling?.kind === "Curve" &&
                 draft.ac_default.cooling.value === c.id;
+              const isDefBat =
+                draft.battery_default.cooling?.kind === "Curve" &&
+                draft.battery_default.cooling.value === c.id;
               return (
                 <button
                   key={c.id}
@@ -187,6 +193,13 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig }) =
                       className="w-1.5 h-1.5 rounded-full"
                       title={t(lang, "插电默认曲线", "AC default curve")}
                       style={{ backgroundColor: "var(--sb-accent)" }}
+                    />
+                  )}
+                  {isDefBat && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full"
+                      title={t(lang, "电池默认曲线", "Battery default curve")}
+                      style={{ backgroundColor: "var(--sb-warn)" }}
                     />
                   )}
                 </button>
@@ -235,7 +248,7 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig }) =
                     border: "1px solid var(--sb-accent-border)",
                   }}
                 >
-                  {t(lang, "默认曲线", "Default")}
+                  {t(lang, "插电默认", "AC Default")}
                 </span>
               ) : (
                 <button
@@ -250,7 +263,34 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig }) =
                   }
                   className="sb-btn-secondary !h-7 text-[11px]"
                 >
-                  {t(lang, "设为插电默认", "Set Default")}
+                  {t(lang, "设为插电默认", "Set AC Default")}
+                </button>
+              )}
+              {isDefaultBattery ? (
+                <span
+                  className="text-[11px] h-6 px-2 rounded inline-flex items-center font-medium"
+                  style={{
+                    backgroundColor: "var(--sb-warn-soft)",
+                    color: "var(--sb-warn)",
+                    border: "1px solid var(--sb-warn-border)",
+                  }}
+                >
+                  {t(lang, "电池默认", "Battery Default")}
+                </span>
+              ) : (
+                <button
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      battery_default: {
+                        ...prev.battery_default,
+                        cooling: { kind: "Curve", value: curve.id },
+                      },
+                    }))
+                  }
+                  className="sb-btn-secondary !h-7 text-[11px]"
+                >
+                  {t(lang, "设为电池默认", "Set Battery Default")}
                 </button>
               )}
             </div>
@@ -345,7 +385,7 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig }) =
                   fontSize="10"
                   className="sb-mono"
                 >
-                  {temp}°C
+                  {formatTemp(temp, tempUnit)}
                 </text>
               </g>
             ))}
@@ -413,7 +453,7 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig }) =
                   fontWeight="500"
                   className="sb-mono"
                 >
-                  {pt.temp_c}° / {pt.rpm}
+                  {formatTemp(pt.temp_c, tempUnit)} / {pt.rpm}
                 </text>
               </g>
             ))}
@@ -453,6 +493,38 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig }) =
                 }))
               }
             />
+            {curve.sensor_source.type === "Weighted" && (
+              <div className="sb-inset p-2.5 space-y-1.5 mt-2">
+                <div className="flex justify-between text-[11px] sb-mono">
+                  <span className="sb-text-2">
+                    CPU {Math.round(curve.sensor_source.cpu_weight * 100)}%
+                  </span>
+                  <span className="sb-text-2">
+                    GPU {Math.round(curve.sensor_source.gpu_weight * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(curve.sensor_source.cpu_weight * 100)}
+                  onChange={(e) => {
+                    const cpuPct = Number(e.target.value);
+                    updateCurve((c) => ({
+                      ...c,
+                      sensor_source: {
+                        type: "Weighted",
+                        cpu_weight: cpuPct / 100,
+                        gpu_weight: (100 - cpuPct) / 100,
+                      },
+                    }));
+                  }}
+                  className="w-full"
+                  aria-label={t(lang, "CPU / GPU 权重比例", "CPU / GPU Weight")}
+                />
+              </div>
+            )}
           </div>
 
           <div className="space-y-1.5">

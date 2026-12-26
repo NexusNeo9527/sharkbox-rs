@@ -38,6 +38,8 @@ pub fn build_router(handle: EngineHandle) -> Router {
         .route("/api/device/lcd-layout", post(post_lcd_layout))
         .route("/api/device/lcd-wallpaper", post(post_lcd_wallpaper))
         .route("/api/update/check", get(get_update_check))
+        .route("/api/diagnostics", get(get_diagnostics))
+        .route("/api/window/show", post(post_window_show))
         .route("/api/conflicts/stop", post(post_stop_conflicts))
         .layer(cors)
         .with_state(handle)
@@ -187,4 +189,13 @@ async fn get_update_check(
         .await
         .map(|res| Json(json!(res)))
         .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))))
+}
+
+async fn get_diagnostics(State(h): State<EngineHandle>) -> Json<Value> {
+    Json(h.diagnostics_report().await)
+}
+
+async fn post_window_show(State(h): State<EngineHandle>) -> Json<Value> {
+    h.request_show_window();
+    Json(json!({ "ok": true }))
 }

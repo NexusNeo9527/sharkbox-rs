@@ -5,6 +5,21 @@ All notable changes to **SharkBox RS** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-26
+
+### Added
+- **Single-instance guard** using named Win32 mutex (`Local\SharkBoxRS_SingleInstance`) with automatic window restore via `POST /api/window/show` and seamless `--elevated-handoff` during UAC elevation restarts.
+- **Silent minimized startup** (`--minimized` flag) configurable for Windows logon startup and elevated Task Scheduler entries.
+- **System sleep / resume integration** (`WM_POWERBROADCAST` on a hidden top-level window): optional automatic fan-off before sleep and immediate BLE/USB reconnect on wake.
+- **Global quick-switch hotkeys** (`Ctrl+Alt+0` Auto, `Ctrl+Alt+1~4` Gears 1–4) toggleable in System Settings.
+- **Dynamic system tray tooltip** displaying live CPU/GPU temperatures and fan RPM every 2 seconds.
+- **Dashboard & fan curve upgrades**: dual CPU + GPU temperature readout in the top utility bar, clickable active strategy summary linking straight to App Rules or Fan Curves, stepless custom RPM slider (`800–4000 RPM`), battery default curve button & badge, interactive CPU/GPU weighted blend slider, and `°C / °F` curve axis/node formatting.
+- **Sanitized diagnostics export**: `GET /api/diagnostics` + `get_diagnostics` command with one-click Copy and Export JSON buttons in System Settings.
+
+### Improved
+- Added `BlackSharkService.exe` detection (with `sc.exe stop` attempt) to official-process conflict checks; hides non-fatal daemon warnings when a cooler is already connected.
+- Refreshed `.github/assets/dashboard.png` with the animated tachometer and live `Lenovo WMI` CPU temperature display.
+
 ## [0.2.1] - 2026-12-26
 
 ### Added
@@ -48,5 +63,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RGB lighting controls, LCD power toggle, periodic telemetry push (`0x07 IssueSystemInfo`), system tray integration, and local Axum REST API (`127.0.0.1:28920`).
 - Bilingual UI (`zh-CN` / `en-US`) with Dark & Light themes.
 
+[0.2.2]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.2
 [0.2.1]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.1
 [0.2.0]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.0

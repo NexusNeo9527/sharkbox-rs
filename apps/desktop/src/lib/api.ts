@@ -130,6 +130,9 @@ export const api = {
   checkForUpdates: (): Promise<UpdateCheckResult> =>
     isTauri() ? invoke("check_for_updates") : httpJson("/update/check"),
 
+  getDiagnostics: (): Promise<Record<string, unknown>> =>
+    isTauri() ? invoke("get_diagnostics") : httpJson("/diagnostics"),
+
   openExternalUrl: async (url: string): Promise<void> => {
     if (isTauri()) {
       await invoke("open_external_url", { url });

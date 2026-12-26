@@ -4,6 +4,7 @@ import {
   ArrowUp,
   BatteryCharging,
   BatteryMedium,
+  ChevronRight,
   Cpu,
   HardDrive,
   Info,
@@ -29,6 +30,7 @@ interface Props {
   onReconnect: () => Promise<void>;
   onStopConflicts: () => Promise<void>;
   onOpenSettings: () => void;
+  onNavigateTab: (tab: "cooling" | "rules") => void;
   onRestartAsAdmin: () => Promise<{ ok: boolean }>;
 }
 
@@ -547,16 +549,47 @@ export const DashboardView: React.FC<Props> = ({
   onReconnect,
   onStopConflicts,
   onOpenSettings,
+  onNavigateTab,
   onRestartAsAdmin,
 }) => {
   const [overrideMode, setOverrideMode] = useState<
     "permanent" | "minutes" | "until_rule_change"
   >("until_rule_change");
   const [elevating, setElevating] = useState(false);
+  const [customRpm, setCustomRpm] = useState<number>(2000);
+  const [customDragging, setCustomDragging] = useState(false);
 
   const dev = status.device;
   const tel = status.telemetry;
   const ev = status.evaluation;
+
+  const isFixedRpmActive =
+    ev?.manual_override_active && ev.resolved_action.cooling?.kind === "FixedRpm";
+  const activeFixedRpm = isFixedRpmActive
+    ? (ev?.resolved_action.cooling as { kind: "FixedRpm"; value: number }).value
+    : null;
+  const displaySliderRpm = customDragging
+    ? customRpm
+    : activeFixedRpm ?? status.target_rpm ?? customRpm;
+
+  const visibleConflicts = status.conflicts.filter(
+    (c) => !dev.connected || !c.name.toLowerCase().includes("blacksharkservice"),
+  );
+
+  const handleCustomRpmCommit = async (rpm: number) => {
+    setCustomRpm(rpm);
+    await onOverride({
+      mode: overrideMode,
+      minutes: 30,
+      action: {
+        cooling: { kind: "FixedRpm", value: rpm },
+        max_rpm_cap: null,
+        rgb_switch: null,
+        rgb_effect: null,
+        lcd_switch: null,
+      },
+    });
+  };
 
   const handleQuickGear = async (gear: number | "auto" | "off") => {
     if (gear === "auto") {
@@ -594,7 +627,7 @@ export const DashboardView: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       {/* Official service conflict notice */}
-      {status.conflicts.length > 0 && (
+      {visibleConflicts.length > 0 && (
         <div
           className="rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3"
           style={{
@@ -609,7 +642,7 @@ export const DashboardView: React.FC<Props> = ({
                 {t(lang, "官方服务正在占用蓝牙通道：", "Official service holds BLE lock: ")}
               </span>
               <span className="sb-mono sb-text-2">
-                {status.conflicts.map((c) => `${c.name} (${c.pid})`).join(", ")}
+                {visibleConflicts.map((c) => `${c.name} (${c.pid})`).join(", ")}
               </span>
             </div>
           </div>
@@ -704,11 +737,28 @@ export const DashboardView: React.FC<Props> = ({
                   </span>
                 )}
               </div>
-              <p className="text-[12px] sb-text-2 truncate">
-                {ev?.summary ?? t(lang, "等待控制引擎就绪", "Waiting for control engine")}
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                <button
+                  onClick={() => onNavigateTab(ev?.winning_rule_id ? "rules" : "cooling")}
+                  className="inline-flex items-center gap-1 sb-text-2 hover:underline underline-offset-4 cursor-pointer truncate max-w-full"
+                  title={t(
+                    lang,
+                    ev?.winning_rule_id
+                      ? "点击前往「程序规则」编辑命中规则"
+                      : "点击前往「温控曲线」调整默认策略",
+                    ev?.winning_rule_id
+                      ? "Click to edit matched rule in App Rules"
+                      : "Click to adjust default curve in Fan Curves",
+                  )}
+                >
+                  <span className="truncate">
+                    {ev?.summary ?? t(lang, "等待控制引擎就绪", "Waiting for control engine")}
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                </button>
                 {ev?.manual_override_active && (
                   <span
-                    className="ml-2 text-[11px] font-medium px-1.5 py-0.5 rounded"
+                    className="text-[11px] font-medium px-1.5 py-0.5 rounded"
                     style={{
                       backgroundColor: "var(--sb-warn-soft)",
                       color: "var(--sb-warn)",
@@ -717,7 +767,7 @@ export const DashboardView: React.FC<Props> = ({
                     {t(lang, "手动接管", "Override")}
                   </span>
                 )}
-              </p>
+              </div>
             </div>
 
             <button
@@ -873,6 +923,51 @@ export const DashboardView: React.FC<Props> = ({
                 </span>
                 <span className="sb-mono text-[10px] sb-muted mt-0.5">0</span>
               </button>
+            </div>
+
+            {/* Custom stepless RPM slider */}
+            <div
+              className="sb-inset px-3 py-2 flex items-center gap-3 text-[11px]"
+              style={
+                isFixedRpmActive
+                  ? {
+                      backgroundColor: "var(--sb-accent-soft)",
+                      border: "1px solid var(--sb-accent-border)",
+                    }
+                  : undefined
+              }
+            >
+              <span className="sb-text-2 font-medium shrink-0">
+                {t(lang, "自定义转速", "Custom RPM")}
+              </span>
+              <input
+                type="range"
+                min={800}
+                max={4000}
+                step={50}
+                value={Math.min(4000, Math.max(800, displaySliderRpm))}
+                onPointerDown={() => setCustomDragging(true)}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setCustomRpm(val);
+                  if (!customDragging) {
+                    void handleCustomRpmCommit(val);
+                  }
+                }}
+                onPointerUp={(e) => {
+                  const val = Number((e.target as HTMLInputElement).value);
+                  setCustomDragging(false);
+                  void handleCustomRpmCommit(val);
+                }}
+                className="flex-1 min-w-0"
+                aria-label={t(lang, "自定义转速滑块", "Custom RPM slider")}
+              />
+              <span
+                className="sb-mono font-semibold w-[64px] text-right shrink-0"
+                style={{ color: isFixedRpmActive ? "var(--sb-accent)" : "var(--sb-text)" }}
+              >
+                {Math.round(displaySliderRpm)} RPM
+              </span>
             </div>
           </div>
 

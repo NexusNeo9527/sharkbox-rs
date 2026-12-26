@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Download,
+  FolderOpen,
   FolderPlus,
   Pencil,
   Play,
@@ -29,7 +30,7 @@ import type {
   RunningProcess,
   SimulationInput,
 } from "../lib/types";
-import { api } from "../lib/api";
+import { api, isTauri } from "../lib/api";
 import {
   formatCoolingAction,
   formatRgbAction,
@@ -501,6 +502,48 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
     };
     const res = await api.simulateRules(payload);
     setSimResult(res);
+  };
+
+  const handleBrowseExeFiles = async () => {
+    if (!editing) return;
+    try {
+      const picked = await api.pickExecutableFiles();
+      if (!picked.length) return;
+      const existing = new Set(editing.matchers.process_names.map((n) => n.toLowerCase()));
+      const merged = [...editing.matchers.process_names];
+      for (const name of picked) {
+        if (!existing.has(name.toLowerCase())) {
+          existing.add(name.toLowerCase());
+          merged.push(name);
+        }
+      }
+      setEditing({
+        ...editing,
+        matchers: { ...editing.matchers, process_names: merged },
+      });
+      setProcInputText(merged.join(", "));
+    } catch {
+      // ignore cancelled/unavailable dialog
+    }
+  };
+
+  const handleBrowseGameFolder = async () => {
+    if (!editing) return;
+    try {
+      const glob = await api.pickGameFolder();
+      if (!glob) return;
+      const existing = new Set(editing.matchers.path_globs.map((g) => g.toLowerCase()));
+      const merged = existing.has(glob.toLowerCase())
+        ? editing.matchers.path_globs
+        : [...editing.matchers.path_globs, glob];
+      setEditing({
+        ...editing,
+        matchers: { ...editing.matchers, path_globs: merged },
+      });
+      setGlobInputText(merged.join(", "));
+    } catch {
+      // ignore cancelled/unavailable dialog
+    }
   };
 
   const filteredProcs = useMemo(() => {
@@ -1442,15 +1485,28 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                   <span className="text-[11px] sb-text-2">
                     {t(lang, "匹配进程名 (逗号分隔)", "Process Names")}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => openProcPicker("attach")}
-                    className="sb-btn-ghost !h-5 !px-1.5 text-[11px]"
-                    style={{ color: "var(--sb-accent)" }}
-                  >
-                    <Search className="w-3 h-3" />
-                    {t(lang, "选择运行进程", "Pick Running")}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {isTauri() && (
+                      <button
+                        type="button"
+                        onClick={() => void handleBrowseExeFiles()}
+                        className="sb-btn-ghost !h-5 !px-1.5 text-[11px]"
+                        style={{ color: "var(--sb-accent)" }}
+                      >
+                        <FolderOpen className="w-3 h-3" />
+                        {t(lang, "浏览文件", "Browse .exe")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openProcPicker("attach")}
+                      className="sb-btn-ghost !h-5 !px-1.5 text-[11px]"
+                      style={{ color: "var(--sb-accent)" }}
+                    >
+                      <Search className="w-3 h-3" />
+                      {t(lang, "选择运行进程", "Pick Running")}
+                    </button>
+                  </div>
                 </div>
                 <input
                   value={procInputText}
@@ -1502,15 +1558,28 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                   <span className="text-[11px] sb-text-2">
                     {t(lang, "目录通配符 (逗号分隔)", "Path Globs")}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => openGameImport("attach")}
-                    className="sb-btn-ghost !h-5 !px-1.5 text-[11px]"
-                    style={{ color: "var(--sb-accent)" }}
-                  >
-                    <FolderPlus className="w-3 h-3" />
-                    {t(lang, "选择游戏库", "Pick Library")}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {isTauri() && (
+                      <button
+                        type="button"
+                        onClick={() => void handleBrowseGameFolder()}
+                        className="sb-btn-ghost !h-5 !px-1.5 text-[11px]"
+                        style={{ color: "var(--sb-accent)" }}
+                      >
+                        <FolderOpen className="w-3 h-3" />
+                        {t(lang, "浏览文件夹", "Browse Folder")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openGameImport("attach")}
+                      className="sb-btn-ghost !h-5 !px-1.5 text-[11px]"
+                      style={{ color: "var(--sb-accent)" }}
+                    >
+                      <FolderPlus className="w-3 h-3" />
+                      {t(lang, "选择游戏库", "Pick Library")}
+                    </button>
+                  </div>
                 </div>
                 <input
                   value={globInputText}

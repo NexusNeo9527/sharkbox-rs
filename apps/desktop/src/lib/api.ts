@@ -192,6 +192,12 @@ export const api = {
   showMainWindow: (): Promise<{ ok: boolean }> =>
     isTauri() ? invoke("show_main_window") : Promise.resolve({ ok: true }),
 
+  pickExecutableFiles: (): Promise<string[]> =>
+    isTauri() ? invoke("pick_executable_files") : Promise.resolve([]),
+
+  pickGameFolder: (): Promise<string | null> =>
+    isTauri() ? invoke("pick_game_folder") : Promise.resolve(null),
+
   openExternalUrl: async (url: string): Promise<void> => {
     if (isTauri()) {
       await invoke("open_external_url", { url });

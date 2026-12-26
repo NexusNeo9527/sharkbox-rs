@@ -5,6 +5,11 @@ All notable changes to **SharkBox RS** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-12-26
+
+### Added
+- **Native file & folder pickers in Rule Editor**: browse and multi-select `.exe` files directly from disk via **`浏览文件`** to populate process matchers, and pick any folder via **`浏览文件夹`** to add `<folder>\**` directory glob rules without typing paths manually.
+
 ## [0.2.4] - 2026-12-26
 
 ### Added
@@ -93,6 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RGB lighting controls, LCD power toggle, periodic telemetry push (`0x07 IssueSystemInfo`), system tray integration, and local Axum REST API (`127.0.0.1:28920`).
 - Bilingual UI (`zh-CN` / `en-US`) with Dark & Light themes.
 
+[0.2.5]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.5
 [0.2.4]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.4
 [0.2.3]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.3
 [0.2.2]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.2

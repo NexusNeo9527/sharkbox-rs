@@ -22,10 +22,19 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
 };
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+    FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
@@ -376,6 +385,146 @@ async fn is_mini_widget_visible(app: tauri::AppHandle) -> Result<bool, String> {
         .get_webview_window("widget")
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false))
+}
+
+struct ComStaGuard;
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
+const HRESULT_ERROR_CANCELLED: i32 = 0x8007_04C7u32 as i32;
+
+#[tauri::command]
+async fn pick_executable_files(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let owner_raw = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("sb-file-dialog".into())
+        .spawn(move || {
+            let res = (|| -> Result<Vec<String>, String> {
+                unsafe {
+                    let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                    let _guard = hr.is_ok().then_some(ComStaGuard);
+                    let dialog: IFileOpenDialog =
+                        CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                            .map_err(|e| format!("无法打开文件选择对话框: {e}"))?;
+                    let opts = FOS_FORCEFILESYSTEM
+                        | FOS_FILEMUSTEXIST
+                        | FOS_ALLOWMULTISELECT
+                        | FOS_NOCHANGEDIR;
+                    dialog.SetOptions(opts).map_err(|e| e.to_string())?;
+                    dialog
+                        .SetTitle(w!("选择要匹配的程序 (.exe)"))
+                        .map_err(|e| e.to_string())?;
+                    let filters = [
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("可执行程序 (*.exe)"),
+                            pszSpec: w!("*.exe"),
+                        },
+                        COMDLG_FILTERSPEC {
+                            pszName: w!("所有文件 (*.*)"),
+                            pszSpec: w!("*.*"),
+                        },
+                    ];
+                    let _ = dialog.SetFileTypes(&filters);
+                    let owner = owner_raw
+                        .map(|r| HWND(r as *mut core::ffi::c_void))
+                        .unwrap_or_default();
+                    if let Err(e) = dialog.Show(owner) {
+                        if e.code().0 == HRESULT_ERROR_CANCELLED {
+                            return Ok(Vec::new());
+                        }
+                        return Err(e.to_string());
+                    }
+                    let results = dialog.GetResults().map_err(|e| e.to_string())?;
+                    let count = results.GetCount().map_err(|e| e.to_string())?;
+                    let mut names = Vec::new();
+                    let mut seen = std::collections::HashSet::new();
+                    for i in 0..count {
+                        let item = results.GetItemAt(i).map_err(|e| e.to_string())?;
+                        let pw = item
+                            .GetDisplayName(SIGDN_FILESYSPATH)
+                            .map_err(|e| e.to_string())?;
+                        let full = pw.to_string().unwrap_or_default();
+                        CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+                        if let Some(fname) = std::path::Path::new(&full)
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                        {
+                            let key = fname.to_ascii_lowercase();
+                            if !fname.is_empty() && seen.insert(key) {
+                                names.push(fname);
+                            }
+                        }
+                    }
+                    Ok(names)
+                }
+            })();
+            let _ = tx.send(res);
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|_| "文件选择线程意外结束".to_string())?
+}
+
+#[tauri::command]
+async fn pick_game_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let owner_raw = app
+        .get_webview_window("main")
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("sb-folder-dialog".into())
+        .spawn(move || {
+            let res = (|| -> Result<Option<String>, String> {
+                unsafe {
+                    let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                    let _guard = hr.is_ok().then_some(ComStaGuard);
+                    let dialog: IFileOpenDialog =
+                        CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                            .map_err(|e| format!("无法打开文件夹选择对话框: {e}"))?;
+                    let opts = FOS_FORCEFILESYSTEM
+                        | FOS_PICKFOLDERS
+                        | FOS_PATHMUSTEXIST
+                        | FOS_NOCHANGEDIR;
+                    dialog.SetOptions(opts).map_err(|e| e.to_string())?;
+                    dialog
+                        .SetTitle(w!("选择游戏或程序所在文件夹"))
+                        .map_err(|e| e.to_string())?;
+                    let owner = owner_raw
+                        .map(|r| HWND(r as *mut core::ffi::c_void))
+                        .unwrap_or_default();
+                    if let Err(e) = dialog.Show(owner) {
+                        if e.code().0 == HRESULT_ERROR_CANCELLED {
+                            return Ok(None);
+                        }
+                        return Err(e.to_string());
+                    }
+                    let item = dialog.GetResult().map_err(|e| e.to_string())?;
+                    let pw = item
+                        .GetDisplayName(SIGDN_FILESYSPATH)
+                        .map_err(|e| e.to_string())?;
+                    let full = pw.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+                    let trimmed = full.trim_end_matches(['\\', '/']);
+                    if trimmed.is_empty() {
+                        Ok(None)
+                    } else {
+                        Ok(Some(format!(r"{trimmed}\**")))
+                    }
+                }
+            })();
+            let _ = tx.send(res);
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|_| "文件夹选择线程意外结束".to_string())?
 }
 
 #[tauri::command]
@@ -781,6 +930,8 @@ fn main() {
             toggle_mini_widget,
             is_mini_widget_visible,
             show_main_window,
+            pick_executable_files,
+            pick_game_folder,
             open_external_url,
             restart_as_admin,
         ])

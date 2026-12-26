@@ -92,7 +92,7 @@ Grab the latest build from [**GitHub Releases**](https://github.com/NexusNeo9527
 ### Smart Cooling & App Rules
 - **Global Default Policy (AC / Battery)**: Directly lock everyday fallback to fixed Gear 2 (or any gear, curve, custom RPM, or Fan Off) right at the top of **App Rules**.
 - **Draggable Fan Curves**: Drag control nodes with `CPU`, `GPU`, max, or weighted blend sensors, hysteresis, and asymmetric ramp-rate limiting.
-- **Process-Aware Auto Rules**: Pick running apps or game library folders right inside the rule editor (background utilities like Wallpaper Engine are automatically skipped), with `Running`, `Foreground`, and `Fullscreen` scopes, delays, cooldown hold, and per-rule RGB triggers.
+- **Process-Aware Auto Rules**: Browse `.exe` files, pick any folder, select running apps, or import game library folders right inside the rule editor (background utilities like Wallpaper Engine are automatically skipped), with `Running`, `Foreground`, and `Fullscreen` scopes, delays, cooldown hold, and per-rule RGB triggers.
 - **Night Quiet Schedule Card**: One-click midnight-crossing RPM cap and optional auto RGB-off right inside **App Rules**.
 - **Thermal History & Session Reports**: 30-minute rolling CPU/GPU/RPM chart with auto/manual game session recording and side-by-side comparison (ΔCPU / ΔGPU / ΔRPM).
 

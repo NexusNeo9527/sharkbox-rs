@@ -111,11 +111,59 @@ function buildSmoothPath(coords: [number, number][]): string {
   return d;
 }
 
+function getThermalMeta(
+  tempC: number | null | undefined,
+  kind: "cpu" | "gpu",
+  lang: string,
+): { color: string; bg: string; border: string; label: string } {
+  if (tempC == null) {
+    return {
+      color: "var(--sb-muted)",
+      bg: "var(--sb-panel-2)",
+      border: "var(--sb-border)",
+      label: t(lang, "无数据", "N/A"),
+    };
+  }
+  const high = kind === "cpu" ? 85 : 80;
+  const warm = kind === "cpu" ? 72 : 70;
+  const cool = kind === "cpu" ? 50 : 48;
+  if (tempC >= high) {
+    return {
+      color: "var(--sb-danger)",
+      bg: "var(--sb-danger-soft)",
+      border: "var(--sb-danger-border)",
+      label: t(lang, "高温", "Hot"),
+    };
+  }
+  if (tempC >= warm) {
+    return {
+      color: "var(--sb-warn)",
+      bg: "var(--sb-warn-soft)",
+      border: "var(--sb-warn-border)",
+      label: t(lang, "偏高", "Warm"),
+    };
+  }
+  if (tempC <= cool) {
+    return {
+      color: kind === "gpu" ? "var(--sb-cyan)" : "var(--sb-accent)",
+      bg: kind === "gpu" ? "var(--sb-cyan-soft)" : "var(--sb-accent-soft)",
+      border: kind === "gpu" ? "var(--sb-cyan-border)" : "var(--sb-accent-border)",
+      label: t(lang, "凉爽", "Cool"),
+    };
+  }
+  return {
+    color: kind === "gpu" ? "var(--sb-cyan)" : "var(--sb-accent)",
+    bg: kind === "gpu" ? "var(--sb-cyan-soft)" : "var(--sb-accent-soft)",
+    border: kind === "gpu" ? "var(--sb-cyan-border)" : "var(--sb-accent-border)",
+    label: t(lang, "正常", "Normal"),
+  };
+}
+
 function Sparkline({
   data,
   max,
   stroke,
-  height = 40,
+  height = 42,
 }: {
   data: number[];
   max: number;
@@ -173,7 +221,7 @@ function Sparkline({
       >
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={stroke} stopOpacity="0.22" />
+            <stop offset="0%" stopColor={stroke} stopOpacity="0.26" />
             <stop offset="100%" stopColor={stroke} stopOpacity="0" />
           </linearGradient>
         </defs>
@@ -191,15 +239,14 @@ function Sparkline({
           d={linePath}
           fill="none"
           stroke={stroke}
-          strokeWidth="1.75"
+          strokeWidth="1.85"
           strokeLinecap="round"
           strokeLinejoin="round"
           vectorEffect="non-scaling-stroke"
         />
       </svg>
-      {/* Non-stretched live endpoint dot with subtle pulse */}
       <span
-        className="pointer-events-none absolute w-2 h-2 -translate-x-1/2 -translate-y-1/2"
+        className="pointer-events-none absolute w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2"
         style={{
           left: "100%",
           top: `${(last[1] / h) * 100}%`,
@@ -210,8 +257,11 @@ function Sparkline({
           style={{ backgroundColor: stroke }}
         />
         <span
-          className="absolute inset-[1px] rounded-full"
-          style={{ backgroundColor: stroke }}
+          className="absolute inset-[1.5px] rounded-full"
+          style={{
+            backgroundColor: stroke,
+            boxShadow: `0 0 8px ${stroke}`,
+          }}
         />
       </span>
     </div>
@@ -239,7 +289,7 @@ function FanRotorIcon({ rpm, color }: { rpm: number; color: string }) {
           key={deg}
           d="M12 9.8C12.2 6.8 14.3 4.3 16.5 4.4C17.4 4.4 17.7 5.5 16.9 6.6C15.8 8 14.3 9.2 13.3 10.3"
           fill={color}
-          opacity="0.9"
+          opacity="0.92"
           transform={`rotate(${deg} 12 12)`}
         />
       ))}
@@ -341,7 +391,14 @@ function TachometerDial({
   const targetDeg = targetPct != null ? startAngle + sweep * targetPct : startAngle;
 
   return (
-    <div className="relative w-[216px] h-[192px] shrink-0 flex items-center justify-center select-none">
+    <div
+      role="meter"
+      aria-valuemin={0}
+      aria-valuemax={effectiveMax}
+      aria-valuenow={connected ? Math.round(displayRpm) : 0}
+      aria-label={t(lang, "散热器风扇转速 (RPM)", "Cooler fan speed RPM")}
+      className="relative w-[224px] h-[200px] shrink-0 flex items-center justify-center select-none"
+    >
       <svg viewBox="0 0 220 196" className="w-full h-full overflow-visible">
         <defs>
           <linearGradient id={gradId} x1="15%" y1="85%" x2="85%" y2="15%">
@@ -349,14 +406,14 @@ function TachometerDial({
             <stop offset="62%" stopColor="var(--sb-warn)" />
             <stop offset="100%" stopColor="var(--sb-danger)" />
           </linearGradient>
-          <radialGradient id={glowId} cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor={zoneColor} stopOpacity="0.16" />
-            <stop offset="68%" stopColor={zoneColor} stopOpacity="0.04" />
+          <radialGradient id={glowId} cx="50%" cy="46%" r="54%">
+            <stop offset="0%" stopColor={zoneColor} stopOpacity="0.22" />
+            <stop offset="60%" stopColor={zoneColor} stopOpacity="0.06" />
             <stop offset="100%" stopColor={zoneColor} stopOpacity="0" />
           </radialGradient>
         </defs>
 
-        {/* Recessed concentric instrument bezel */}
+        {/* Outer machined bezel ring */}
         <circle
           cx={cx}
           cy={cy}
@@ -368,10 +425,31 @@ function TachometerDial({
         <circle
           cx={cx}
           cy={cy}
+          r={r + 9}
+          fill="none"
+          stroke="var(--sb-border)"
+          strokeWidth="0.6"
+          strokeDasharray="2 4"
+          opacity="0.7"
+        />
+
+        {/* Inner recessed dial plate */}
+        <circle
+          cx={cx}
+          cy={cy}
           r={r - 19}
           fill="var(--sb-panel-2)"
+          stroke="var(--sb-border-strong)"
+          strokeWidth="0.9"
+        />
+        <circle
+          cx={cx}
+          cy={cy}
+          r={r - 24}
+          fill="none"
           stroke="var(--sb-border)"
-          strokeWidth="1"
+          strokeWidth="0.6"
+          opacity="0.65"
         />
         {connected && (
           <circle
@@ -392,9 +470,9 @@ function TachometerDial({
             x2={tk.x2}
             y2={tk.y2}
             stroke={tk.reached ? tk.tickColor : "var(--sb-border-strong)"}
-            strokeWidth={tk.isMajor ? 1.7 : tk.isMid ? 1.25 : 0.9}
+            strokeWidth={tk.isMajor ? 1.8 : tk.isMid ? 1.3 : 0.9}
             strokeLinecap="round"
-            opacity={tk.reached ? 0.95 : tk.isMajor ? 0.75 : 0.4}
+            opacity={tk.reached ? 0.98 : tk.isMajor ? 0.78 : 0.38}
           />
         ))}
 
@@ -409,6 +487,7 @@ function TachometerDial({
               y={(ly + 3).toFixed(1)}
               fill="var(--sb-muted)"
               fontSize="8.5"
+              fontWeight="500"
               textAnchor="middle"
               className="sb-mono"
             >
@@ -422,7 +501,7 @@ function TachometerDial({
           d={fullArcPath}
           fill="none"
           stroke="var(--sb-track)"
-          strokeWidth="7"
+          strokeWidth="7.5"
           strokeLinecap="round"
         />
 
@@ -435,7 +514,7 @@ function TachometerDial({
             strokeWidth="2.5"
             strokeDasharray="3.5 4"
             strokeLinecap="round"
-            opacity="0.7"
+            opacity="0.72"
           />
         )}
 
@@ -446,11 +525,11 @@ function TachometerDial({
             pathLength={100}
             fill="none"
             stroke={`url(#${gradId})`}
-            strokeWidth="11"
+            strokeWidth="12.5"
             strokeLinecap="round"
             strokeDasharray="100"
             strokeDashoffset={dashOffset}
-            opacity="0.2"
+            opacity="0.22"
           />
         )}
 
@@ -461,7 +540,7 @@ function TachometerDial({
             pathLength={100}
             fill="none"
             stroke={`url(#${gradId})`}
-            strokeWidth="7"
+            strokeWidth="7.5"
             strokeLinecap="round"
             strokeDasharray="100"
             strokeDashoffset={dashOffset}
@@ -477,7 +556,7 @@ function TachometerDial({
             <polygon
               points={`${cx},${cy + r + 5.5} ${cx - 4},${cy + r + 11.5} ${cx + 4},${cy + r + 11.5}`}
               fill={zoneColor}
-              opacity="0.92"
+              opacity="0.95"
             />
           </g>
         )}
@@ -496,21 +575,15 @@ function TachometerDial({
               x2={cx}
               y2={cy + r - 7}
               stroke={zoneColor}
-              strokeWidth="2"
+              strokeWidth="2.1"
               strokeLinecap="round"
-              opacity="0.85"
+              opacity="0.88"
             />
+            <circle cx={cx} cy={cy + r} r="6" fill={zoneColor} opacity="0.28" />
             <circle
               cx={cx}
               cy={cy + r}
-              r="5.5"
-              fill={zoneColor}
-              opacity="0.26"
-            />
-            <circle
-              cx={cx}
-              cy={cy + r}
-              r="3.2"
+              r="3.4"
               fill="var(--sb-panel)"
               stroke={zoneColor}
               strokeWidth="2"
@@ -521,7 +594,7 @@ function TachometerDial({
 
       {/* Center readout */}
       <div className="absolute inset-0 flex flex-col items-center justify-center pb-1">
-        <span className="sb-mono text-[32px] font-semibold tracking-tight leading-none">
+        <span className="sb-mono text-[34px] font-bold tracking-tight leading-none">
           {connected ? Math.round(displayRpm) : "--"}
         </span>
         <div className="flex items-center gap-1.5 mt-1.5">
@@ -529,13 +602,13 @@ function TachometerDial({
             rpm={connected ? displayRpm : 0}
             color={connected ? zoneColor : "var(--sb-muted)"}
           />
-          <span className="text-[10.5px] font-medium sb-muted uppercase tracking-wider">
+          <span className="text-[10.5px] font-semibold sb-muted uppercase tracking-wider">
             RPM
           </span>
         </div>
         {connected && targetRpm != null && (
           <span
-            className="mt-2 inline-flex items-center gap-1 h-[19px] px-2 rounded-full sb-mono text-[10px] font-medium"
+            className="mt-2 inline-flex items-center gap-1 h-[20px] px-2.5 rounded-full sb-mono text-[10px] font-semibold"
             style={{
               backgroundColor: isRamping ? "var(--sb-panel)" : "var(--sb-panel-2)",
               border: `1px solid ${isRamping ? "var(--sb-border-strong)" : "var(--sb-border)"}`,
@@ -655,20 +728,33 @@ export const DashboardView: React.FC<Props> = ({
 
   const memPct = Math.min(100, Math.max(0, tel?.mem_usage_pct ?? 0));
   const diskPct = Math.min(100, Math.max(0, tel?.disk_usage_pct ?? 0));
+  const cpuLoadPct = Math.min(100, Math.max(0, tel?.cpu_load_pct ?? 0));
+  const gpuLoadPct = Math.min(100, Math.max(0, tel?.gpu_load_pct ?? 0));
+  const cpuMeta = getThermalMeta(tel?.cpu_temp_c, "cpu", lang);
+  const gpuMeta = getThermalMeta(tel?.gpu_temp_c, "gpu", lang);
 
   return (
     <div className="space-y-4">
       {/* Official service conflict notice */}
       {visibleConflicts.length > 0 && (
         <div
-          className="rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+          className="rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
           style={{
             backgroundColor: "var(--sb-warn-soft)",
             border: "1px solid var(--sb-warn-border)",
           }}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <ShieldAlert className="w-4 h-4 shrink-0" style={{ color: "var(--sb-warn)" }} />
+            <span
+              className="w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0"
+              style={{
+                backgroundColor: "var(--sb-panel)",
+                border: "1px solid var(--sb-warn-border)",
+                color: "var(--sb-warn)",
+              }}
+            >
+              <ShieldAlert className="w-4 h-4" />
+            </span>
             <div className="text-[12px] min-w-0">
               <span className="font-semibold" style={{ color: "var(--sb-text)" }}>
                 {t(lang, "官方服务正在占用蓝牙通道：", "Official service holds BLE lock: ")}
@@ -679,16 +765,17 @@ export const DashboardView: React.FC<Props> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onStopConflicts}
-            className="sb-btn-secondary !h-7 !px-3 text-[11px]"
+            className="sb-btn-secondary !h-8 !px-3 text-[11.5px]"
           >
             {t(lang, "释放占用并重连", "Release & Reconnect")}
           </button>
         </div>
       )}
 
-      {/* Primary Cooler Instrument Panel */}
-      <section className="sb-surface p-5 flex flex-col lg:flex-row items-center gap-6">
+      {/* Primary Cooler Instrument Hero Panel */}
+      <section className="sb-surface-hero p-5 flex flex-col lg:flex-row items-center gap-6">
         <TachometerDial
           rpm={dev.current_rpm ?? 0}
           targetRpm={status.target_rpm}
@@ -700,9 +787,9 @@ export const DashboardView: React.FC<Props> = ({
         <div className="flex-1 w-full min-w-0 space-y-4">
           {/* Device header */}
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1 min-w-0">
+            <div className="space-y-2 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-[16px] font-semibold tracking-tight">
+                <h2 className="text-[17px] font-semibold tracking-tight">
                   {dev.transport?.device_name ||
                     (dev.model === "Brb03"
                       ? "BS BRB03 Cooler"
@@ -718,7 +805,7 @@ export const DashboardView: React.FC<Props> = ({
                     .toLowerCase()
                     .includes(dev.brand.toLowerCase()) && (
                     <span
-                      className="text-[11px] h-5 px-1.5 inline-flex items-center rounded sb-text-2"
+                      className="text-[10.5px] font-medium h-5 px-2 inline-flex items-center rounded-md sb-text-2"
                       style={{
                         backgroundColor: "var(--sb-panel-2)",
                         border: "1px solid var(--sb-border)",
@@ -728,7 +815,7 @@ export const DashboardView: React.FC<Props> = ({
                     </span>
                   )}
                 <span
-                  className="inline-flex items-center gap-1.5 h-5 px-2 rounded text-[11px] font-medium"
+                  className="inline-flex items-center gap-1.5 h-5 px-2 rounded-md text-[10.5px] font-semibold"
                   style={
                     dev.connected
                       ? {
@@ -763,7 +850,7 @@ export const DashboardView: React.FC<Props> = ({
                 </span>
                 {dev.connected && (
                   <span
-                    className="sb-mono text-[11px] h-5 px-1.5 inline-flex items-center rounded sb-text-2"
+                    className="sb-mono text-[10.5px] h-5 px-1.5 inline-flex items-center rounded-md sb-text-2"
                     title={
                       dev.transport?.usb_vid != null && dev.transport?.usb_pid != null
                         ? `VID 0x${dev.transport.usb_vid.toString(16).toUpperCase()} / PID 0x${dev.transport.usb_pid.toString(16).toUpperCase()}`
@@ -779,7 +866,7 @@ export const DashboardView: React.FC<Props> = ({
                 )}
                 {dev.firmware_version && (
                   <span
-                    className="sb-mono text-[11px] h-5 px-1.5 inline-flex items-center rounded sb-text-2"
+                    className="sb-mono text-[10.5px] h-5 px-1.5 inline-flex items-center rounded-md sb-text-2"
                     style={{
                       backgroundColor: "var(--sb-panel-2)",
                       border: "1px solid var(--sb-border)",
@@ -789,10 +876,16 @@ export const DashboardView: React.FC<Props> = ({
                   </span>
                 )}
               </div>
+
               <div className="flex flex-wrap items-center gap-2 text-[12px]">
                 <button
+                  type="button"
                   onClick={() => onNavigateTab(ev?.winning_rule_id ? "rules" : "cooling")}
-                  className="inline-flex items-center gap-1 sb-text-2 hover:underline underline-offset-4 cursor-pointer truncate max-w-full"
+                  className="inline-flex items-center gap-1.5 h-6 pl-2.5 pr-1.5 rounded-full sb-text-2 hover:text-[var(--sb-text)] cursor-pointer transition-colors max-w-full"
+                  style={{
+                    backgroundColor: "var(--sb-panel-2)",
+                    border: "1px solid var(--sb-border)",
+                  }}
                   title={t(
                     lang,
                     ev?.winning_rule_id
@@ -806,14 +899,15 @@ export const DashboardView: React.FC<Props> = ({
                   <span className="truncate">
                     {ev?.summary ?? t(lang, "等待控制引擎就绪", "Waiting for control engine")}
                   </span>
-                  <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-65" />
                 </button>
                 {ev?.manual_override_active && (
                   <span
-                    className="text-[11px] font-medium px-1.5 py-0.5 rounded"
+                    className="text-[10.5px] font-semibold h-6 px-2 inline-flex items-center rounded-full"
                     style={{
                       backgroundColor: "var(--sb-warn-soft)",
                       color: "var(--sb-warn)",
+                      border: "1px solid var(--sb-warn-border)",
                     }}
                   >
                     {t(lang, "手动接管", "Override")}
@@ -824,6 +918,7 @@ export const DashboardView: React.FC<Props> = ({
 
             <div className="flex items-center gap-2 shrink-0">
               <button
+                type="button"
                 onClick={onOpenDeviceDiscovery}
                 className="sb-btn-secondary !h-8"
               >
@@ -831,6 +926,7 @@ export const DashboardView: React.FC<Props> = ({
                 {t(lang, "切换 / 扫描", "Scan")}
               </button>
               <button
+                type="button"
                 onClick={onReconnect}
                 className="sb-btn-secondary !h-8"
               >
@@ -841,14 +937,14 @@ export const DashboardView: React.FC<Props> = ({
           </div>
 
           {/* Quick Fan Override bar */}
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="flex items-center gap-2">
-                <span className="sb-text-2 font-medium">
+                <span className="sb-eyebrow">
                   {t(lang, "散热档位", "Fan Mode")}
                 </span>
                 <span
-                  className="text-[10px] px-1.5 h-4 inline-flex items-center rounded sb-muted"
+                  className="text-[10px] px-1.5 h-4.5 inline-flex items-center rounded sb-muted"
                   style={{
                     backgroundColor: "var(--sb-panel-2)",
                     border: "1px solid var(--sb-border)",
@@ -857,8 +953,10 @@ export const DashboardView: React.FC<Props> = ({
                   {formatGearSource(status.gear_source, lang)}
                 </span>
                 <button
+                  type="button"
                   onClick={() => setShowGearEditor((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[10.5px] px-1.5 h-5 rounded cursor-pointer transition-colors"
+                  aria-expanded={showGearEditor}
+                  className="inline-flex items-center gap-1 text-[10.5px] font-medium px-2 h-5 rounded-md cursor-pointer transition-colors"
                   style={
                     showGearEditor
                       ? {
@@ -878,7 +976,7 @@ export const DashboardView: React.FC<Props> = ({
                 </button>
               </div>
               <div
-                className="inline-flex items-center p-0.5 rounded-md"
+                className="inline-flex items-center p-0.5 rounded-lg"
                 style={{
                   backgroundColor: "var(--sb-panel-2)",
                   border: "1px solid var(--sb-border)",
@@ -895,14 +993,17 @@ export const DashboardView: React.FC<Props> = ({
                   return (
                     <button
                       key={m}
+                      type="button"
+                      aria-pressed={active}
                       onClick={() => setOverrideMode(m)}
-                      className="px-2 h-6 rounded text-[11px] font-medium transition-colors cursor-pointer"
+                      className="px-2.5 h-6 rounded-md text-[11px] font-medium transition-colors cursor-pointer"
                       style={
                         active
                           ? {
                               backgroundColor: "var(--sb-panel)",
                               color: "var(--sb-text)",
                               border: "1px solid var(--sb-border-strong)",
+                              boxShadow: "inset 0 1px 0 var(--sb-specular)",
                             }
                           : {
                               backgroundColor: "transparent",
@@ -918,15 +1019,18 @@ export const DashboardView: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
               <button
+                type="button"
+                aria-pressed={!ev?.manual_override_active}
                 onClick={() => handleQuickGear("auto")}
-                className="sb-gear-btn h-[46px] px-2 rounded-md text-left flex flex-col justify-center cursor-pointer"
+                className="sb-gear-btn relative overflow-hidden h-[56px] px-2.5 rounded-[10px] text-left flex flex-col justify-center cursor-pointer"
                 style={
                   !ev?.manual_override_active
                     ? {
                         backgroundColor: "var(--sb-accent-soft)",
                         border: "1px solid var(--sb-accent-border)",
+                        boxShadow: "0 0 16px -4px var(--sb-accent-glow)",
                         color: "var(--sb-text)",
                       }
                     : {
@@ -936,10 +1040,18 @@ export const DashboardView: React.FC<Props> = ({
                       }
                 }
               >
-                <span className="text-[12px] font-medium leading-tight">
+                <span
+                  className="absolute top-0 left-0 right-0 h-[2.5px]"
+                  style={{
+                    backgroundColor: !ev?.manual_override_active
+                      ? "var(--sb-accent)"
+                      : "transparent",
+                  }}
+                />
+                <span className="text-[12.5px] font-semibold leading-tight">
                   {t(lang, "自动", "Auto")}
                 </span>
-                <span className="sb-mono text-[10px] sb-muted mt-0.5">
+                <span className="sb-mono text-[10px] sb-muted mt-1">
                   {t(lang, "规则调度", "Rules")}
                 </span>
               </button>
@@ -954,16 +1066,22 @@ export const DashboardView: React.FC<Props> = ({
                 const activeColor = isMax ? "var(--sb-danger)" : "var(--sb-accent)";
                 const activeBg = isMax ? "var(--sb-danger-soft)" : "var(--sb-accent-soft)";
                 const activeBorder = isMax ? "var(--sb-danger-border)" : "var(--sb-accent-border)";
+                const activeGlow = isMax
+                  ? "0 0 16px -4px rgba(244, 63, 94, 0.25)"
+                  : "0 0 16px -4px var(--sb-accent-glow)";
                 return (
                   <button
                     key={g}
+                    type="button"
+                    aria-pressed={isActive}
                     onClick={() => handleQuickGear(g)}
-                    className="sb-gear-btn h-[46px] px-2 rounded-md text-left flex flex-col justify-center cursor-pointer"
+                    className="sb-gear-btn relative overflow-hidden h-[56px] px-2.5 rounded-[10px] text-left flex flex-col justify-center cursor-pointer"
                     style={
                       isActive
                         ? {
                             backgroundColor: activeBg,
                             border: `1px solid ${activeBorder}`,
+                            boxShadow: activeGlow,
                             color: "var(--sb-text)",
                           }
                         : {
@@ -973,25 +1091,37 @@ export const DashboardView: React.FC<Props> = ({
                           }
                     }
                   >
-                    <span className="text-[12px] font-medium leading-tight flex items-center justify-between">
-                      <span>{g} {t(lang, gp.label_zh, gp.label_en)}</span>
+                    <span
+                      className="absolute top-0 left-0 right-0 h-[2.5px]"
+                      style={{
+                        backgroundColor: isActive ? activeColor : "transparent",
+                      }}
+                    />
+                    <span className="text-[12.5px] font-semibold leading-tight flex items-center justify-between gap-1">
+                      <span className="truncate">
+                        {g} {t(lang, gp.label_zh, gp.label_en)}
+                      </span>
                       {isActive && (
                         <span
-                          className="w-1.5 h-1.5 rounded-full"
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
                           style={{ backgroundColor: activeColor }}
                         />
                       )}
                     </span>
-                    <span className="sb-mono text-[10px] sb-muted mt-0.5">
-                      {gp.rpm}
+                    <span className="sb-mono text-[10px] sb-muted mt-1">
+                      {gp.rpm} RPM
                     </span>
                   </button>
                 );
               })}
 
               <button
+                type="button"
+                aria-pressed={
+                  ev?.manual_override_active && ev.resolved_action.cooling?.kind === "FanOff"
+                }
                 onClick={() => handleQuickGear("off")}
-                className="sb-gear-btn h-[46px] px-2 rounded-md text-left flex flex-col justify-center cursor-pointer"
+                className="sb-gear-btn relative overflow-hidden h-[56px] px-2.5 rounded-[10px] text-left flex flex-col justify-center cursor-pointer"
                 style={
                   ev?.manual_override_active &&
                   ev.resolved_action.cooling?.kind === "FanOff"
@@ -1007,10 +1137,20 @@ export const DashboardView: React.FC<Props> = ({
                       }
                 }
               >
-                <span className="text-[12px] font-medium leading-tight">
+                <span
+                  className="absolute top-0 left-0 right-0 h-[2.5px]"
+                  style={{
+                    backgroundColor:
+                      ev?.manual_override_active &&
+                      ev.resolved_action.cooling?.kind === "FanOff"
+                        ? "var(--sb-muted)"
+                        : "transparent",
+                  }}
+                />
+                <span className="text-[12.5px] font-semibold leading-tight">
                   {t(lang, "停转", "Off")}
                 </span>
-                <span className="sb-mono text-[10px] sb-muted mt-0.5">0</span>
+                <span className="sb-mono text-[10px] sb-muted mt-1">0 RPM</span>
               </button>
             </div>
 
@@ -1028,7 +1168,7 @@ export const DashboardView: React.FC<Props> = ({
             {/* Custom stepless RPM slider */}
             {supportsStepless && (
               <div
-                className="sb-inset px-3 py-2 flex items-center gap-3 text-[11px]"
+                className="sb-inset px-3.5 py-2 flex items-center gap-3 text-[11.5px]"
                 style={
                   isFixedRpmActive
                     ? {
@@ -1064,8 +1204,12 @@ export const DashboardView: React.FC<Props> = ({
                   aria-label={t(lang, "自定义转速滑块", "Custom RPM slider")}
                 />
                 <span
-                  className="sb-mono font-semibold w-[64px] text-right shrink-0"
-                  style={{ color: isFixedRpmActive ? "var(--sb-accent)" : "var(--sb-text)" }}
+                  className="sb-mono font-semibold text-[11.5px] px-2 h-6 inline-flex items-center rounded-md shrink-0"
+                  style={{
+                    backgroundColor: "var(--sb-panel)",
+                    border: `1px solid ${isFixedRpmActive ? "var(--sb-accent-border)" : "var(--sb-border)"}`,
+                    color: isFixedRpmActive ? "var(--sb-accent)" : "var(--sb-text)",
+                  }}
                 >
                   {Math.round(displaySliderRpm)} RPM
                 </span>
@@ -1075,10 +1219,10 @@ export const DashboardView: React.FC<Props> = ({
 
           {/* RPM trend sparkline */}
           <div
-            className="pt-2.5 flex flex-col gap-1"
+            className="pt-2.5 flex flex-col gap-1.5"
             style={{ borderTop: "1px solid var(--sb-border)" }}
           >
-            <div className="flex items-center justify-between text-[10px] sb-muted">
+            <div className="flex items-center justify-between text-[10.5px] sb-muted">
               <span>{t(lang, "转速趋势 (近 60 秒)", "RPM Trend (60s)")}</span>
               <span className="sb-mono">0 – {maxRpm} RPM</span>
             </div>
@@ -1086,22 +1230,32 @@ export const DashboardView: React.FC<Props> = ({
               data={historyRpm}
               max={maxRpm}
               stroke="var(--sb-accent)"
-              height={36}
+              height={40}
             />
           </div>
         </div>
       </section>
 
-      {/* Thermal Cards: CPU & GPU */}
+      {/* Thermal Cards: CPU & GPU (Temperature elevated as co-hero) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <section className="sb-surface p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-[12px] font-medium sb-text-2">
-              <Cpu className="w-3.5 h-3.5" style={{ color: "var(--sb-muted)" }} />
+        {/* CPU Card */}
+        <section className="sb-surface p-4 space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2.5 text-[13px] font-semibold">
+              <span
+                className="sb-icon-badge"
+                style={{
+                  color: "var(--sb-accent)",
+                  backgroundColor: "var(--sb-accent-soft)",
+                  borderColor: "var(--sb-accent-border)",
+                }}
+              >
+                <Cpu className="w-3.5 h-3.5" />
+              </span>
               CPU
             </span>
             <span
-              className="text-[10.5px] px-1.5 py-0.5 rounded sb-muted"
+              className="text-[10.5px] font-medium px-2 py-0.5 rounded-md sb-muted"
               style={{
                 backgroundColor: "var(--sb-panel-2)",
                 border: "1px solid var(--sb-border)",
@@ -1110,31 +1264,80 @@ export const DashboardView: React.FC<Props> = ({
               {formatSensorSource(tel?.cpu_temp_source, lang)}
             </span>
           </div>
-          <div className="flex items-baseline justify-between">
-            <span className="sb-mono text-[26px] font-semibold tracking-tight leading-none">
-              {tel ? `${tel.cpu_load_pct.toFixed(1)}%` : "--"}
-            </span>
-            <span className="inline-flex items-center gap-1 sb-mono text-[14px] font-medium sb-text-2">
-              <Thermometer className="w-3.5 h-3.5" style={{ color: "var(--sb-muted)" }} />
-              {formatTemp(tel?.cpu_temp_c, tempUnit)}
-            </span>
+
+          <div className="flex items-end justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span
+                  className="sb-mono text-[30px] font-bold tracking-tight leading-none"
+                  style={{ color: cpuMeta.color }}
+                >
+                  {formatTemp(tel?.cpu_temp_c, tempUnit)}
+                </span>
+                <span
+                  className="text-[10.5px] font-semibold px-1.5 h-5 inline-flex items-center rounded-md"
+                  style={{
+                    backgroundColor: cpuMeta.bg,
+                    color: cpuMeta.color,
+                    border: `1px solid ${cpuMeta.border}`,
+                  }}
+                >
+                  {cpuMeta.label}
+                </span>
+              </div>
+              <span className="text-[11px] sb-muted block">
+                {t(lang, "封装温度", "Package Temp")}
+              </span>
+            </div>
+
+            <div className="text-right space-y-1.5 min-w-[116px]">
+              <div className="sb-mono text-[18px] font-semibold tracking-tight leading-none">
+                {tel ? `${tel.cpu_load_pct.toFixed(1)}%` : "--"}
+              </div>
+              <div
+                className="h-1.5 rounded-full overflow-hidden"
+                style={{ backgroundColor: "var(--sb-track)" }}
+              >
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${cpuLoadPct}%`,
+                    backgroundColor: "var(--sb-accent)",
+                  }}
+                />
+              </div>
+              <span className="text-[10.5px] sb-muted block">
+                {t(lang, "占用率", "Load")}
+              </span>
+            </div>
           </div>
+
           <Sparkline
             data={historyCpu}
             max={100}
-            stroke="var(--sb-text-2)"
-            height={38}
+            stroke="var(--sb-accent)"
+            height={42}
           />
         </section>
 
-        <section className="sb-surface p-4 space-y-3">
+        {/* GPU Card */}
+        <section className="sb-surface p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2 text-[12px] font-medium sb-text-2">
-              <Thermometer className="w-3.5 h-3.5" style={{ color: "var(--sb-muted)" }} />
+            <span className="inline-flex items-center gap-2.5 text-[13px] font-semibold">
+              <span
+                className="sb-icon-badge"
+                style={{
+                  color: "var(--sb-cyan)",
+                  backgroundColor: "var(--sb-cyan-soft)",
+                  borderColor: "var(--sb-cyan-border)",
+                }}
+              >
+                <Thermometer className="w-3.5 h-3.5" />
+              </span>
               GPU
             </span>
             <span
-              className="sb-mono text-[10px] px-1.5 py-0.5 rounded sb-muted truncate max-w-[200px]"
+              className="sb-mono text-[10.5px] px-2 py-0.5 rounded-md sb-muted truncate max-w-[220px]"
               style={{
                 backgroundColor: "var(--sb-panel-2)",
                 border: "1px solid var(--sb-border)",
@@ -1143,51 +1346,82 @@ export const DashboardView: React.FC<Props> = ({
               {tel?.gpu_name?.replace("NVIDIA GeForce ", "") ?? "N/A"}
             </span>
           </div>
-          <div className="flex items-baseline justify-between">
-            <span className="sb-mono text-[26px] font-semibold tracking-tight leading-none">
-              {tel?.gpu_load_pct != null ? `${tel.gpu_load_pct.toFixed(0)}%` : "--"}
-            </span>
-            <span
-              className="inline-flex items-center gap-1 sb-mono text-[14px] font-medium"
-              style={{
-                color:
-                  (tel?.gpu_temp_c ?? 0) >= 80
-                    ? "var(--sb-danger)"
-                    : (tel?.gpu_temp_c ?? 0) >= 70
-                      ? "var(--sb-warn)"
-                      : "var(--sb-accent)",
-              }}
-            >
-              <Thermometer className="w-3.5 h-3.5" />
-              {formatTemp(tel?.gpu_temp_c, tempUnit)}
-            </span>
+
+          <div className="flex items-end justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span
+                  className="sb-mono text-[30px] font-bold tracking-tight leading-none"
+                  style={{ color: gpuMeta.color }}
+                >
+                  {formatTemp(tel?.gpu_temp_c, tempUnit)}
+                </span>
+                <span
+                  className="text-[10.5px] font-semibold px-1.5 h-5 inline-flex items-center rounded-md"
+                  style={{
+                    backgroundColor: gpuMeta.bg,
+                    color: gpuMeta.color,
+                    border: `1px solid ${gpuMeta.border}`,
+                  }}
+                >
+                  {gpuMeta.label}
+                </span>
+              </div>
+              <span className="text-[11px] sb-muted block">
+                {t(lang, "核心温度", "Core Temp")}
+              </span>
+            </div>
+
+            <div className="text-right space-y-1.5 min-w-[116px]">
+              <div className="sb-mono text-[18px] font-semibold tracking-tight leading-none">
+                {tel?.gpu_load_pct != null ? `${tel.gpu_load_pct.toFixed(0)}%` : "--"}
+              </div>
+              <div
+                className="h-1.5 rounded-full overflow-hidden"
+                style={{ backgroundColor: "var(--sb-track)" }}
+              >
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${gpuLoadPct}%`,
+                    backgroundColor: "var(--sb-cyan)",
+                  }}
+                />
+              </div>
+              <span className="text-[10.5px] sb-muted block">
+                {t(lang, "占用率", "Load")}
+              </span>
+            </div>
           </div>
+
           <Sparkline
             data={historyGpu}
             max={100}
-            stroke="var(--sb-accent)"
-            height={38}
+            stroke="var(--sb-cyan)"
+            height={42}
           />
         </section>
       </div>
 
       {/* Unified System Metrics Strip */}
-      <section className="sb-surface grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[var(--sb-border)]">
+      <section className="sb-surface grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[var(--sb-border)] overflow-hidden">
         {/* Memory */}
-        <div className="p-4 space-y-2.5">
-          <div className="flex items-center justify-between text-[12px]">
-            <span className="inline-flex items-center gap-1.5 font-medium sb-text-2">
-              <MemoryStick className="w-3.5 h-3.5" style={{ color: "var(--sb-muted)" }} />
+        <div className="p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="inline-flex items-center gap-2 font-semibold sb-text-2">
+              <span className="sb-icon-badge !w-6 !h-6 !rounded-md">
+                <MemoryStick className="w-3.5 h-3.5" />
+              </span>
               {t(lang, "内存", "Memory")}
             </span>
-            <span className="sb-mono text-[12px]">
+            <span className="sb-mono text-[12.5px] font-semibold">
               {tel
                 ? `${tel.mem_used_gb.toFixed(1)} / ${tel.mem_total_gb.toFixed(1)} GB`
                 : "--"}
             </span>
           </div>
           <div
-            className="h-1 rounded-full overflow-hidden"
+            className="h-1.5 rounded-full overflow-hidden"
             style={{ backgroundColor: "var(--sb-track)" }}
           >
             <div
@@ -1198,53 +1432,86 @@ export const DashboardView: React.FC<Props> = ({
               }}
             />
           </div>
-          <div className="text-[11px] sb-muted sb-mono">
-            {tel ? `${memPct.toFixed(0)}% ${t(lang, "已使用", "used")}` : "--"}
+          <div className="flex items-center justify-between text-[11px] sb-muted">
+            <span className="sb-mono">
+              {tel ? `${memPct.toFixed(0)}% ${t(lang, "已使用", "used")}` : "--"}
+            </span>
+            {tel && (
+              <span className="sb-mono">
+                {Math.max(0, tel.mem_total_gb - tel.mem_used_gb).toFixed(1)} GB {t(lang, "可用", "free")}
+              </span>
+            )}
           </div>
         </div>
 
         {/* Disk */}
-        <div className="p-4 space-y-2.5">
-          <div className="flex items-center justify-between text-[12px]">
-            <span className="inline-flex items-center gap-1.5 font-medium sb-text-2">
-              <HardDrive className="w-3.5 h-3.5" style={{ color: "var(--sb-muted)" }} />
+        <div className="p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="inline-flex items-center gap-2 font-semibold sb-text-2">
+              <span className="sb-icon-badge !w-6 !h-6 !rounded-md">
+                <HardDrive className="w-3.5 h-3.5" />
+              </span>
               {t(lang, "磁盘", "Storage")}
             </span>
-            <span className="sb-mono text-[12px]">
+            <span className="sb-mono text-[12.5px] font-semibold">
               {tel
                 ? `${tel.disk_used_gb.toFixed(0)} / ${tel.disk_total_gb.toFixed(0)} GB`
                 : "--"}
             </span>
           </div>
           <div
-            className="h-1 rounded-full overflow-hidden"
+            className="h-1.5 rounded-full overflow-hidden"
             style={{ backgroundColor: "var(--sb-track)" }}
           >
             <div
               className="h-full rounded-full transition-all duration-300"
               style={{
                 width: `${diskPct}%`,
-                backgroundColor: "var(--sb-text-2)",
+                backgroundColor: diskPct >= 90 ? "var(--sb-warn)" : "var(--sb-text-2)",
               }}
             />
           </div>
-          <div className="text-[11px] sb-muted sb-mono">
-            {tel ? `${diskPct.toFixed(0)}% ${t(lang, "已占用", "allocated")}` : "--"}
+          <div className="flex items-center justify-between text-[11px] sb-muted">
+            <span className="sb-mono">
+              {tel ? `${diskPct.toFixed(0)}% ${t(lang, "已占用", "allocated")}` : "--"}
+            </span>
+            {tel && (
+              <span className="sb-mono">
+                {Math.max(0, tel.disk_total_gb - tel.disk_used_gb).toFixed(0)} GB {t(lang, "剩余", "free")}
+              </span>
+            )}
           </div>
         </div>
 
         {/* Network & Power */}
-        <div className="p-4 space-y-2.5">
-          <div className="flex items-center justify-between text-[12px]">
-            <span className="inline-flex items-center gap-1.5 font-medium sb-text-2">
-              <Network className="w-3.5 h-3.5" style={{ color: "var(--sb-muted)" }} />
+        <div className="p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="inline-flex items-center gap-2 font-semibold sb-text-2">
+              <span className="sb-icon-badge !w-6 !h-6 !rounded-md">
+                <Network className="w-3.5 h-3.5" />
+              </span>
               {t(lang, "网络与电源", "Net & Power")}
             </span>
-            <span className="inline-flex items-center gap-1 text-[11px] sb-text-2">
+            <span
+              className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 h-5 rounded-md"
+              style={
+                tel?.power.on_ac
+                  ? {
+                      backgroundColor: "var(--sb-accent-soft)",
+                      color: "var(--sb-accent)",
+                      border: "1px solid var(--sb-accent-border)",
+                    }
+                  : {
+                      backgroundColor: "var(--sb-warn-soft)",
+                      color: "var(--sb-warn)",
+                      border: "1px solid var(--sb-warn-border)",
+                    }
+              }
+            >
               {tel?.power.on_ac ? (
-                <BatteryCharging className="w-3.5 h-3.5" style={{ color: "var(--sb-accent)" }} />
+                <BatteryCharging className="w-3 h-3" />
               ) : (
-                <BatteryMedium className="w-3.5 h-3.5" style={{ color: "var(--sb-warn)" }} />
+                <BatteryMedium className="w-3 h-3" />
               )}
               <span className="sb-mono">
                 {tel?.power.on_ac
@@ -1255,14 +1522,14 @@ export const DashboardView: React.FC<Props> = ({
               </span>
             </span>
           </div>
-          <div className="flex items-center gap-4 sb-mono text-[12px]">
+          <div className="flex items-center gap-4 sb-mono text-[13px] font-semibold">
             <span style={{ color: "var(--sb-text)" }}>
               ↓ {tel ? `${tel.net_rx_kbps.toFixed(1)}` : "--"}
-              <span className="sb-muted text-[10px] ml-0.5">KB/s</span>
+              <span className="sb-muted text-[10px] font-normal ml-0.5">KB/s</span>
             </span>
             <span className="sb-text-2">
               ↑ {tel ? `${tel.net_tx_kbps.toFixed(1)}` : "--"}
-              <span className="sb-muted text-[10px] ml-0.5">KB/s</span>
+              <span className="sb-muted text-[10px] font-normal ml-0.5">KB/s</span>
             </span>
           </div>
           <div className="text-[11px] sb-muted">
@@ -1276,29 +1543,34 @@ export const DashboardView: React.FC<Props> = ({
       {/* Subtle sensor hint when CPU package temp source is unavailable or ACPI fallback */}
       {tel && (tel.cpu_temp_c == null || tel.cpu_temp_source === "Windows ACPI") && (
         <div
-          className="rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+          className="rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[12px]"
           style={{
             backgroundColor: "var(--sb-panel)",
             border: "1px solid var(--sb-border)",
           }}
         >
-          <span className="inline-flex items-center gap-2 sb-text-2">
-            <Info className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--sb-muted)" }} />
-            {tel.cpu_temp_c == null
-              ? t(
-                  lang,
-                  "未检测到 HWiNFO64 共享内存或 LHM 接口，温控曲线当前仅依据 GPU 温度运行。",
-                  "No HWiNFO64 shared memory or LHM endpoint found; curves currently use GPU temperature.",
-                )
-              : t(
-                  lang,
-                  "当前显示为 Windows ACPI 温区兜底值（部分机型读数固定或变化缓慢）；如需精确 CPU 封装温度，请开启 HWiNFO64 共享内存、LHM 或以管理员身份运行。",
-                  "Showing Windows ACPI thermal zone fallback (some laptops report a static zone); enable HWiNFO64 Shared Memory, LHM, or run as Administrator for exact CPU package temp.",
-                )}
+          <span className="inline-flex items-center gap-2.5 sb-text-2 min-w-0">
+            <span className="sb-icon-badge !w-6 !h-6 !rounded-md shrink-0">
+              <Info className="w-3.5 h-3.5" />
+            </span>
+            <span className="leading-snug">
+              {tel.cpu_temp_c == null
+                ? t(
+                    lang,
+                    "未检测到 HWiNFO64 共享内存或 LHM 接口，温控曲线当前仅依据 GPU 温度运行。",
+                    "No HWiNFO64 shared memory or LHM endpoint found; curves currently use GPU temperature.",
+                  )
+                : t(
+                    lang,
+                    "当前显示为 Windows ACPI 温区兜底值（部分机型读数固定或变化缓慢）；如需精确 CPU 封装温度，请开启 HWiNFO64 共享内存、LHM 或以管理员身份运行。",
+                    "Showing Windows ACPI thermal zone fallback (some laptops report a static zone); enable HWiNFO64 Shared Memory, LHM, or run as Administrator for exact CPU package temp.",
+                  )}
+            </span>
           </span>
           <div className="flex items-center gap-2 shrink-0">
             {!status.is_elevated && isTauri() && (
               <button
+                type="button"
                 disabled={elevating}
                 onClick={async () => {
                   setElevating(true);
@@ -1317,8 +1589,9 @@ export const DashboardView: React.FC<Props> = ({
               </button>
             )}
             <button
+              type="button"
               onClick={onOpenSettings}
-              className="sb-btn-ghost !h-6 text-[11px]"
+              className="sb-btn-ghost !h-7 text-[11.5px]"
               style={{ color: "var(--sb-accent)" }}
             >
               {t(lang, "前往设置", "Configure")}

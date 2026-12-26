@@ -395,12 +395,36 @@ export const LightingScreenView: React.FC<Props> = ({
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {/* RGB Control Panel */}
-        <section className="sb-surface p-5 flex flex-col justify-between gap-5">
+        <section className="sb-surface p-5 flex flex-col justify-between gap-5 overflow-hidden relative">
+          {/* Live LED preview strip */}
+          <div
+            aria-hidden="true"
+            className={`absolute top-0 left-0 right-0 h-[3px] transition-all duration-300 ${
+              rgbOn ? "sb-rgb-breathe" : ""
+            }`}
+            style={{
+              backgroundColor: rgbOn ? hex : "var(--sb-track)",
+              boxShadow: rgbOn ? `0 0 18px ${hex}88, 0 2px 10px ${hex}55` : "none",
+            }}
+          />
           <div className="space-y-5">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <SunMedium className="w-4 h-4" style={{ color: "var(--sb-muted)" }} />
-              <h2 className="text-[14px] font-semibold">
+            <div className="flex items-center gap-2.5">
+              <span
+                className="sb-icon-badge"
+                style={
+                  rgbOn
+                    ? {
+                        color: hex,
+                        borderColor: `${hex}66`,
+                        backgroundColor: `${hex}18`,
+                      }
+                    : undefined
+                }
+              >
+                <SunMedium className="w-3.5 h-3.5" />
+              </span>
+              <h2 className="text-[14.5px] font-semibold">
                 {t(lang, "RGB 灯效", "RGB Lighting")}
               </h2>
             </div>
@@ -477,22 +501,33 @@ export const LightingScreenView: React.FC<Props> = ({
               <span className="font-medium sb-text-2">{t(lang, "颜色", "Color")}</span>
               <span className="sb-mono sb-text-2">{hex}</span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {COLOR_PRESETS.map((c) => {
                 const selected = hex.toUpperCase() === c.toUpperCase();
+                const isLightSwatch = c.toUpperCase() === "#F4F4F5";
                 return (
                   <button
                     key={c}
+                    type="button"
                     onClick={() => setHex(c)}
-                    className="w-7 h-7 rounded-md cursor-pointer transition-transform"
+                    className="w-8 h-8 rounded-lg cursor-pointer transition-transform hover:scale-105 inline-flex items-center justify-center"
                     style={{
                       backgroundColor: c,
+                      boxShadow: selected ? `0 0 12px ${c}66` : undefined,
                       border: selected
                         ? "2px solid var(--sb-text)"
-                        : "1px solid var(--sb-border)",
+                        : "1px solid var(--sb-border-strong)",
                     }}
                     aria-label={`Color ${c}`}
-                  />
+                    aria-pressed={selected}
+                  >
+                    {selected && (
+                      <Check
+                        className="w-3.5 h-3.5"
+                        style={{ color: isLightSwatch ? "#0f172a" : "#ffffff" }}
+                      />
+                    )}
+                  </button>
                 );
               })}
               <span
@@ -500,14 +535,14 @@ export const LightingScreenView: React.FC<Props> = ({
                 style={{ backgroundColor: "var(--sb-border)" }}
               />
               <label
-                className="inline-flex items-center gap-2 h-7 px-2 rounded-md cursor-pointer text-[11px] sb-text-2"
+                className="inline-flex items-center gap-2 h-8 px-2.5 rounded-lg cursor-pointer text-[11.5px] font-medium sb-text-2 hover:text-[var(--sb-text)] transition-colors"
                 style={{
                   backgroundColor: "var(--sb-panel-2)",
                   border: "1px solid var(--sb-border)",
                 }}
               >
                 <span
-                  className="w-3.5 h-3.5 rounded-sm shrink-0"
+                  className="w-4 h-4 rounded-sm shrink-0"
                   style={{
                     backgroundColor: hex,
                     border: "1px solid var(--sb-border-strong)",
@@ -581,14 +616,14 @@ export const LightingScreenView: React.FC<Props> = ({
                 </div>
               </div>
               <div
-                className="h-2 rounded-full overflow-hidden"
+                className="h-2.5 rounded-full overflow-hidden"
                 style={{ backgroundColor: "var(--sb-track)" }}
               >
                 <div
                   className="h-full rounded-full transition-all duration-75"
                   style={{
                     width: `${Math.min(100, Math.max(0, status.audio_level ?? 0))}%`,
-                    backgroundColor: "var(--sb-accent)",
+                    backgroundImage: `linear-gradient(90deg, var(--sb-accent), var(--sb-cyan), ${hex})`,
                   }}
                 />
               </div>
@@ -678,46 +713,66 @@ export const LightingScreenView: React.FC<Props> = ({
               </div>
             )}
 
-            {/* Matte hardware 428x142 LCD bezel preview */}
+            {/* Machined hardware 428x142 OLED/LCD bezel preview */}
             <div
-              className="rounded-md aspect-[428/142] flex items-center justify-around px-4 relative transition-opacity"
+              className="rounded-xl p-1.5"
               style={{
-                backgroundColor: "#080a0d",
+                backgroundColor: "var(--sb-panel-2)",
                 border: "1px solid var(--sb-border-strong)",
-                opacity: lcdOn ? 1 : 0.35,
               }}
             >
-              <span className="sb-mono text-[9px] text-[#6c7584] absolute top-1.5 left-2.5 tracking-wider">
-                {status.device.transport_kind === "Usb" ? "USB" : "BLE"} · 428×142
-              </span>
-              <span className="sb-mono text-[9px] text-[#6c7584] absolute top-1.5 right-2.5 tracking-wider">
-                {activeTpl.name}
-              </span>
-              {activeTpl.slots.slice(0, 3).map((slot, idx) => {
-                const info = renderMetricDisplay(slot.metric);
-                return (
-                  <React.Fragment key={`${slot.metric}-${idx}`}>
-                    {idx > 0 && <div className="h-10 w-px bg-white/10" />}
-                    <div className="text-center min-w-[76px] pt-2">
-                      <div
-                        className="sb-mono text-[10px] tracking-widest"
-                        style={{ color: info.accent ? "#10d998" : "#8892a0" }}
-                      >
-                        {info.label}
+              <div
+                className="rounded-lg aspect-[428/142] flex items-center justify-around px-4 relative overflow-hidden transition-opacity"
+                style={{
+                  backgroundColor: "#06080c",
+                  border: "1px solid rgba(255, 255, 255, 0.08)",
+                  boxShadow: "inset 0 0 28px rgba(0, 0, 0, 0.65)",
+                  opacity: lcdOn ? 1 : 0.32,
+                }}
+              >
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    background:
+                      "linear-gradient(135deg, rgba(255,255,255,0.06) 0%, transparent 40%, transparent 72%, rgba(16,217,152,0.04) 100%)",
+                  }}
+                />
+                <span className="sb-mono text-[9px] text-[#7a8699] absolute top-1.5 left-2.5 tracking-wider">
+                  {status.device.transport_kind === "Usb" ? "USB" : "BLE"} · 428×142
+                </span>
+                <span className="sb-mono text-[9px] text-[#7a8699] absolute top-1.5 right-2.5 tracking-wider">
+                  {activeTpl.name}
+                </span>
+                {activeTpl.slots.slice(0, 3).map((slot, idx) => {
+                  const info = renderMetricDisplay(slot.metric);
+                  return (
+                    <React.Fragment key={`${slot.metric}-${idx}`}>
+                      {idx > 0 && <div className="h-10 w-px bg-white/10" />}
+                      <div className="text-center min-w-[76px] pt-2 relative">
+                        <div
+                          className="sb-mono text-[10px] tracking-widest"
+                          style={{ color: info.accent ? "#10d998" : "#8896ab" }}
+                        >
+                          {info.label}
+                        </div>
+                        <div
+                          className="sb-mono text-[26px] font-semibold leading-tight mt-0.5"
+                          style={{
+                            color: info.accent ? "#10d998" : "#f3f6fb",
+                            textShadow: info.accent ? "0 0 12px rgba(16,217,152,0.4)" : "none",
+                          }}
+                        >
+                          {info.value}
+                        </div>
+                        <div className="sb-mono text-[10px] text-[#7a8699]">
+                          {info.sub}
+                        </div>
                       </div>
-                      <div
-                        className="sb-mono text-[26px] font-semibold leading-tight mt-0.5"
-                        style={{ color: info.accent ? "#10d998" : "#f3f5f8" }}
-                      >
-                        {info.value}
-                      </div>
-                      <div className="sb-mono text-[10px] text-[#6c7584]">
-                        {info.sub}
-                      </div>
-                    </div>
-                  </React.Fragment>
-                );
-              })}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Layout Template Selector (0xC2 SetLcdShowPos) */}
@@ -1427,16 +1482,18 @@ export const LightingScreenView: React.FC<Props> = ({
       {/* LCD Template JSON Export / Import Modal */}
       {tplShareModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sb-modal-backdrop"
           onClick={() => setTplShareModal(null)}
         >
           <div
-            className="w-full max-w-lg rounded-lg p-5 space-y-3"
-            style={{
-              backgroundColor: "var(--sb-panel)",
-              border: "1px solid var(--sb-border-strong)",
-            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              tplShareModal === "export"
+                ? t(lang, "分享 LCD 布局模板", "Share LCD Template")
+                : t(lang, "导入 LCD 布局模板", "Import LCD Template")
+            }
+            className="w-full max-w-lg sb-modal-panel p-5 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">

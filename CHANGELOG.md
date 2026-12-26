@@ -5,6 +5,13 @@ All notable changes to **SharkBox RS** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.6] - 2026-12-26
+
+### Changed
+- **Precision Hardware Instrument UI redesign**: layered dark carbon & anodized-silver light theme tokens, subtle specular elevation, custom precision range sliders, blurred accessible modals (`role="dialog"`), keyboard-navigable dropdowns, and `prefers-reduced-motion` support.
+- **Quick shell controls**: sidebar one-click Dark/Light theme and Chinese/English language toggles, grouped live telemetry capsule in the top bar, and RPM load indicator in the sidebar status card.
+- **Dashboard & thermal visualizations**: temperature elevated as co-hero on CPU/GPU cards with distinct emerald/cyan series, tactile 56px gear buttons with top status strips, live curve operating point dot and larger drag hit targets in Fan Curves, color-coded thermal delta comparison in Session Reports, live breathing RGB preview strip, machined OLED/LCD bezel preview, Bento policy header in App Rules, grouped Settings, and upgraded Mini Widget HUD.
+
 ## [0.2.5] - 2026-12-26
 
 ### Added

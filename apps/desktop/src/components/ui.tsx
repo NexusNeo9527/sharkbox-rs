@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
 
 export interface SelectOption<T extends string = string> {
   value: T;
@@ -25,6 +25,7 @@ export function SelectField<T extends string = string>({
   ariaLabel,
 }: SelectFieldProps<T>) {
   const [open, setOpen] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(-1);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
@@ -46,7 +47,10 @@ export function SelectField<T extends string = string>({
       maxHeight: Math.min(260, Math.max(120, flipUp ? rect.top - 12 : spaceBelow)),
       zIndex: 100,
     });
-  }, [open, options.length]);
+
+    const curIdx = options.findIndex((o) => o.value === value);
+    setHighlightedIdx(curIdx >= 0 ? curIdx : 0);
+  }, [open, options, value]);
 
   useEffect(() => {
     if (!open) return;
@@ -65,6 +69,31 @@ export function SelectField<T extends string = string>({
         e.stopPropagation();
         setOpen(false);
         triggerRef.current?.focus();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setHighlightedIdx((prev) =>
+          options.length === 0 ? -1 : (prev + 1) % options.length,
+        );
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setHighlightedIdx((prev) =>
+          options.length === 0 ? -1 : (prev - 1 + options.length) % options.length,
+        );
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        setHighlightedIdx(options.length > 0 ? 0 : -1);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        setHighlightedIdx(options.length > 0 ? options.length - 1 : -1);
+      } else if (
+        (e.key === "Enter" || e.key === " ") &&
+        highlightedIdx >= 0 &&
+        highlightedIdx < options.length
+      ) {
+        e.preventDefault();
+        onChange(options[highlightedIdx].value);
+        setOpen(false);
+        triggerRef.current?.focus();
       }
     };
     const onViewportChange = () => setOpen(false);
@@ -79,7 +108,7 @@ export function SelectField<T extends string = string>({
       window.removeEventListener("resize", onViewportChange);
       window.removeEventListener("scroll", onViewportChange, true);
     };
-  }, [open]);
+  }, [open, options, highlightedIdx, onChange]);
 
   const portalThemeClass = triggerRef.current?.closest(".theme-light")
     ? "theme-light"
@@ -94,6 +123,12 @@ export function SelectField<T extends string = string>({
         aria-expanded={open}
         aria-label={ariaLabel}
         onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
         className={`sb-select-trigger ${open ? "is-open" : ""} ${className}`}
       >
         <span className="truncate leading-none">
@@ -115,20 +150,24 @@ export function SelectField<T extends string = string>({
             className={`sb-select-menu ${portalThemeClass}`}
             style={menuStyle}
           >
-            {options.map((opt) => {
+            {options.map((opt, idx) => {
               const active = opt.value === value;
+              const highlighted = idx === highlightedIdx;
               return (
                 <button
                   key={opt.value}
                   type="button"
                   role="option"
                   aria-selected={active}
+                  onMouseEnter={() => setHighlightedIdx(idx)}
                   onClick={() => {
                     onChange(opt.value);
                     setOpen(false);
                     triggerRef.current?.focus();
                   }}
-                  className={`sb-select-option ${active ? "is-active" : ""}`}
+                  className={`sb-select-option ${active ? "is-active" : ""} ${
+                    highlighted && !active ? "is-highlighted" : ""
+                  }`}
                 >
                   <span className="truncate">{opt.label}</span>
                   {active && (
@@ -173,5 +212,77 @@ export const Switch: React.FC<SwitchProps> = ({
     >
       <span className="sb-switch-thumb" />
     </button>
+  );
+};
+
+interface ModalProps {
+  open: boolean;
+  onClose: () => void;
+  title: React.ReactNode;
+  headerActions?: React.ReactNode;
+  children: React.ReactNode;
+  maxWidthClass?: string;
+  zIndexClass?: string;
+  panelClassName?: string;
+  ariaLabel?: string;
+}
+
+export const Modal: React.FC<ModalProps> = ({
+  open,
+  onClose,
+  title,
+  headerActions,
+  children,
+  maxWidthClass = "max-w-lg",
+  zIndexClass = "z-50",
+  panelClassName = "",
+  ariaLabel,
+}) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-4 sb-modal-backdrop`}
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={ariaLabel}
+        className={`w-full ${maxWidthClass} max-h-[88vh] flex flex-col sb-modal-panel overflow-hidden ${panelClassName}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          className="px-5 py-3.5 flex items-center justify-between gap-3 shrink-0"
+          style={{ borderBottom: "1px solid var(--sb-border)" }}
+        >
+          <h3 className="text-[15px] font-semibold tracking-tight truncate">{title}</h3>
+          <div className="flex items-center gap-1 shrink-0">
+            {headerActions}
+            <button
+              type="button"
+              onClick={onClose}
+              className="sb-btn-ghost !w-7 !h-7 !p-0"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+        <div className="p-5 overflow-y-auto flex-1">{children}</div>
+      </div>
+    </div>
   );
 };

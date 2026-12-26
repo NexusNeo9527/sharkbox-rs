@@ -3,13 +3,18 @@ import {
   Bluetooth,
   Check,
   Copy,
+  Cpu,
   Download,
   ExternalLink,
+  HardDrive,
+  MemoryStick,
+  Monitor,
   RefreshCw,
   Save,
   Search,
   Shield,
   ShieldCheck,
+  Thermometer,
   Upload,
   Usb,
   X,
@@ -250,79 +255,121 @@ export const SystemSettingsView: React.FC<Props> = ({
 
         {specs ? (
           <div className="sb-hairline-grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
-            <div className="p-4 min-w-0" style={{ backgroundColor: "var(--sb-panel)" }}>
-              <div className="text-[11px] sb-muted">{t(lang, "主机 / 系统", "Host / OS")}</div>
-              <div className="text-[13px] font-medium mt-1.5 truncate">
-                {specs.hostname} · {specs.os_name}
-              </div>
-            </div>
-            <div className="p-4 min-w-0" style={{ backgroundColor: "var(--sb-panel)" }}>
-              <div className="text-[11px] sb-muted">{t(lang, "处理器", "Processor")}</div>
-              <div className="text-[13px] font-medium mt-1.5 truncate">
-                {specs.cpu_brand}
-                <span className="sb-mono sb-muted text-[11px] ml-1.5">
-                  {specs.cpu_cores}T
-                </span>
-              </div>
-            </div>
-            <div className="p-4 min-w-0" style={{ backgroundColor: "var(--sb-panel)" }}>
-              <div className="text-[11px] sb-muted">{t(lang, "显卡", "Graphics")}</div>
-              <div
-                className="text-[13px] font-medium mt-1.5 truncate"
-                title={specs.gpu_name ?? undefined}
-              >
-                {specs.gpu_name ?? "N/A"}
-                {specs.gpu_vram_mb ? (
-                  <span className="sb-mono sb-muted text-[11px] ml-1.5">
-                    {specs.gpu_vram_mb} MB
-                  </span>
-                ) : null}
-              </div>
-              {specs.gpu_driver && (
-                <div className="sb-mono text-[10px] sb-muted mt-0.5">
-                  Driver {specs.gpu_driver}
+            <div className="p-4 min-w-0 flex items-start gap-3" style={{ backgroundColor: "var(--sb-panel)" }}>
+              <span className="sb-icon-badge mt-0.5">
+                <Monitor className="w-3.5 h-3.5" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[11px] sb-muted">{t(lang, "主机 / 系统", "Host / OS")}</div>
+                <div className="text-[13px] font-semibold mt-1 truncate">
+                  {specs.hostname} · {specs.os_name}
                 </div>
-              )}
+              </div>
             </div>
-            <div className="p-4 min-w-0" style={{ backgroundColor: "var(--sb-panel)" }}>
-              <div className="text-[11px] sb-muted">{t(lang, "内存容量", "Memory")}</div>
-              <div className="sb-mono text-[13px] font-medium mt-1.5">
-                {specs.mem_total_gb.toFixed(1)} GB
+            <div className="p-4 min-w-0 flex items-start gap-3" style={{ backgroundColor: "var(--sb-panel)" }}>
+              <span
+                className="sb-icon-badge mt-0.5"
+                style={{
+                  color: "var(--sb-accent)",
+                  backgroundColor: "var(--sb-accent-soft)",
+                  borderColor: "var(--sb-accent-border)",
+                }}
+              >
+                <Cpu className="w-3.5 h-3.5" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[11px] sb-muted">{t(lang, "处理器", "Processor")}</div>
+                <div className="text-[13px] font-semibold mt-1 truncate">
+                  {specs.cpu_brand}
+                  <span className="sb-mono sb-muted text-[11px] font-normal ml-1.5">
+                    {specs.cpu_cores}T
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div className="p-4 min-w-0 flex items-start gap-3" style={{ backgroundColor: "var(--sb-panel)" }}>
+              <span
+                className="sb-icon-badge mt-0.5"
+                style={{
+                  color: "var(--sb-cyan)",
+                  backgroundColor: "var(--sb-cyan-soft)",
+                  borderColor: "var(--sb-cyan-border)",
+                }}
+              >
+                <Thermometer className="w-3.5 h-3.5" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[11px] sb-muted">{t(lang, "显卡", "Graphics")}</div>
+                <div
+                  className="text-[13px] font-semibold mt-1 truncate"
+                  title={specs.gpu_name ?? undefined}
+                >
+                  {specs.gpu_name ?? "N/A"}
+                  {specs.gpu_vram_mb ? (
+                    <span className="sb-mono sb-muted text-[11px] font-normal ml-1.5">
+                      {specs.gpu_vram_mb} MB
+                    </span>
+                  ) : null}
+                </div>
+                {specs.gpu_driver && (
+                  <div className="sb-mono text-[10px] sb-muted mt-0.5">
+                    Driver {specs.gpu_driver}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="p-4 min-w-0 flex items-start gap-3" style={{ backgroundColor: "var(--sb-panel)" }}>
+              <span className="sb-icon-badge mt-0.5">
+                <MemoryStick className="w-3.5 h-3.5" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[11px] sb-muted">{t(lang, "内存容量", "Memory")}</div>
+                <div className="sb-mono text-[13.5px] font-semibold mt-1">
+                  {specs.mem_total_gb.toFixed(1)} GB
+                </div>
               </div>
             </div>
             <div
-              className="p-4 min-w-0 sm:col-span-2 lg:col-span-2"
+              className="p-4 min-w-0 sm:col-span-2 lg:col-span-2 flex items-start gap-3"
               style={{ backgroundColor: "var(--sb-panel)" }}
             >
-              <div className="text-[11px] sb-muted mb-2.5">
-                {t(lang, "磁盘卷", "Storage Volumes")}
-              </div>
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-4">
-                {specs.disks.map((d) => {
-                  const used = d.total_gb - d.available_gb;
-                  const pct = d.total_gb > 0 ? Math.min(100, (used / d.total_gb) * 100) : 0;
-                  const label =
-                    d.total_gb < 1
-                      ? `${Math.round(used * 1024)}/${Math.round(d.total_gb * 1024)} MB`
-                      : `${used.toFixed(0)}/${d.total_gb.toFixed(0)} GB`;
-                  return (
-                    <div key={d.mount_point} className="space-y-1.5 min-w-0">
-                      <div className="flex items-center justify-between gap-2 text-[11px] sb-mono whitespace-nowrap">
-                        <span className="font-medium shrink-0">{d.mount_point}</span>
-                        <span className="sb-muted">{label}</span>
-                      </div>
-                      <div
-                        className="h-1 rounded-full overflow-hidden"
-                        style={{ backgroundColor: "var(--sb-track)" }}
-                      >
+              <span className="sb-icon-badge mt-0.5">
+                <HardDrive className="w-3.5 h-3.5" />
+              </span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[11px] sb-muted mb-2.5">
+                  {t(lang, "磁盘卷", "Storage Volumes")}
+                </div>
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-4">
+                  {specs.disks.map((d) => {
+                    const used = d.total_gb - d.available_gb;
+                    const pct = d.total_gb > 0 ? Math.min(100, (used / d.total_gb) * 100) : 0;
+                    const label =
+                      d.total_gb < 1
+                        ? `${Math.round(used * 1024)}/${Math.round(d.total_gb * 1024)} MB`
+                        : `${used.toFixed(0)}/${d.total_gb.toFixed(0)} GB`;
+                    return (
+                      <div key={d.mount_point} className="space-y-1.5 min-w-0">
+                        <div className="flex items-center justify-between gap-2 text-[11px] sb-mono whitespace-nowrap">
+                          <span className="font-semibold shrink-0">{d.mount_point}</span>
+                          <span className="sb-muted">{label}</span>
+                        </div>
                         <div
-                          className="h-full rounded-full"
-                          style={{ width: `${pct}%`, backgroundColor: "var(--sb-text-2)" }}
-                        />
+                          className="h-1.5 rounded-full overflow-hidden"
+                          style={{ backgroundColor: "var(--sb-track)" }}
+                        >
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${pct}%`,
+                              backgroundColor: pct >= 90 ? "var(--sb-warn)" : "var(--sb-text-2)",
+                            }}
+                          />
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>
@@ -585,6 +632,9 @@ export const SystemSettingsView: React.FC<Props> = ({
         )}
 
         <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="md:col-span-2 sb-eyebrow pt-0.5">
+            {t(lang, "外观与连接", "Appearance & Connection")}
+          </div>
           <div className="space-y-1.5">
             <span className="text-[11.5px] font-medium sb-text-2 block">
               {t(lang, "界面语言", "Language")}
@@ -678,6 +728,9 @@ export const SystemSettingsView: React.FC<Props> = ({
             />
           </label>
 
+          <div className="md:col-span-2 sb-eyebrow pt-2">
+            {t(lang, "启动、电源与快捷交互", "Startup, Power & Interaction")}
+          </div>
           <div
             className="sb-inset h-11 px-3.5 flex items-center justify-between gap-3 cursor-pointer"
             onClick={() =>
@@ -1115,14 +1168,14 @@ export const SystemSettingsView: React.FC<Props> = ({
           }}
         >
           <span>{t(lang, "版本与更新", "Version & Updates")}</span>
-          <span className="sb-mono">v{updateResult?.current_version ?? "0.2.2"}</span>
+          <span className="sb-mono">v{updateResult?.current_version ?? "0.2.6"}</span>
         </div>
 
         <div className="p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 text-[12px]">
               <div className="font-medium">
-                SharkBox RS <span className="sb-mono sb-text-2">v{updateResult?.current_version ?? "0.2.2"}</span>
+                SharkBox RS <span className="sb-mono sb-text-2">v{updateResult?.current_version ?? "0.2.6"}</span>
               </div>
               <p className="text-[11.5px] sb-muted">
                 {t(

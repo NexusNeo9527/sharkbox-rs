@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  BatteryMedium,
   Check,
   Copy,
   Download,
   FolderOpen,
   FolderPlus,
+  Moon,
   Pencil,
   Play,
   Plus,
@@ -16,6 +18,7 @@ import {
   Trash2,
   Upload,
   X,
+  Zap,
 } from "lucide-react";
 import type {
   AppConfig,
@@ -601,274 +604,312 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
         </div>
       </div>
 
-      {/* Global Default Policy (AC / Battery) */}
-      <section className="sb-surface p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="space-y-0.5">
-            <h2 className="text-[13px] font-semibold">
-              {t(lang, "全局默认策略（无规则命中时生效）", "Global Default Policy (Fallback)")}
-            </h2>
-            <p className="text-[11.5px] sb-muted">
-              {t(
-                lang,
-                "想平时稳在 2 档、游戏才上 3 档：将插电默认设为「2档 平衡」，再把游戏规则改为「进程运行中 + 3档」即可避免 2/3 档来回跳动。",
-                "To stay at Gear 2 during normal use and only ramp to Gear 3 for games, set AC default to Gear 2 and bind a Running game rule to Gear 3.",
-              )}
-            </p>
+      {/* Bento Policy Header: Global Default + Night Quiet */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        {/* Global Default Policy (AC / Battery) */}
+        <section className="xl:col-span-6 sb-surface p-4 space-y-3.5">
+          <div className="flex items-start gap-2.5">
+            <span
+              className="sb-icon-badge mt-0.5"
+              style={{
+                color: "var(--sb-accent)",
+                backgroundColor: "var(--sb-accent-soft)",
+                borderColor: "var(--sb-accent-border)",
+              }}
+            >
+              <Zap className="w-3.5 h-3.5" />
+            </span>
+            <div className="space-y-0.5 min-w-0">
+              <h2 className="text-[13.5px] font-semibold">
+                {t(lang, "全局默认策略（无规则命中时生效）", "Global Default Policy (Fallback)")}
+              </h2>
+              <p className="text-[11.5px] sb-muted leading-snug">
+                {t(
+                  lang,
+                  "想平时稳在 2 档、游戏才上 3 档：将插电默认设为「2档 平衡」，再把游戏规则改为「进程运行中 + 3档」即可避免 2/3 档来回跳动。",
+                  "To stay at Gear 2 during normal use and only ramp to Gear 3 for games, set AC default to Gear 2 and bind a Running game rule to Gear 3.",
+                )}
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {(
-            [
-              {
-                key: "ac_default" as const,
-                title: t(lang, "插电默认 (AC)", "AC Default"),
-                active: acFallbackActive,
-                action: config.ac_default,
-              },
-              {
-                key: "battery_default" as const,
-                title: t(lang, "电池默认 (Battery)", "Battery Default"),
-                active: batFallbackActive,
-                action: config.battery_default,
-              },
-            ] as const
-          ).map((item) => {
-            const selectedVal = encodeDefaultCooling(item.action.cooling);
-            const isFixed = item.action.cooling?.kind === "FixedRpm";
-            const currentRpm = isFixed
-              ? (item.action.cooling as { kind: "FixedRpm"; value: number }).value
-              : 2134;
-            return (
-              <div
-                key={item.key}
-                className="sb-inset p-3 space-y-2"
-                style={
-                  item.active
-                    ? {
-                        backgroundColor: "var(--sb-accent-soft)",
-                        border: "1px solid var(--sb-accent-border)",
-                      }
-                    : undefined
-                }
-              >
-                <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                  <span className="font-medium">{item.title}</span>
-                  {item.active && (
-                    <span
-                      className="text-[10px] font-medium px-1.5 h-5 inline-flex items-center rounded"
-                      style={{
-                        backgroundColor: "var(--sb-panel)",
-                        color: "var(--sb-accent)",
-                        border: "1px solid var(--sb-accent-border)",
-                      }}
-                    >
-                      {t(lang, "当前生效", "Active")}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {(
+              [
+                {
+                  key: "ac_default" as const,
+                  title: t(lang, "插电默认 (AC)", "AC Default"),
+                  active: acFallbackActive,
+                  action: config.ac_default,
+                  isAc: true,
+                },
+                {
+                  key: "battery_default" as const,
+                  title: t(lang, "电池默认 (Battery)", "Battery Default"),
+                  active: batFallbackActive,
+                  action: config.battery_default,
+                  isAc: false,
+                },
+              ] as const
+            ).map((item) => {
+              const selectedVal = encodeDefaultCooling(item.action.cooling);
+              const isFixed = item.action.cooling?.kind === "FixedRpm";
+              const currentRpm = isFixed
+                ? (item.action.cooling as { kind: "FixedRpm"; value: number }).value
+                : 2134;
+              return (
+                <div
+                  key={item.key}
+                  className="sb-inset p-3 space-y-2"
+                  style={
+                    item.active
+                      ? {
+                          backgroundColor: "var(--sb-accent-soft)",
+                          border: "1px solid var(--sb-accent-border)",
+                        }
+                      : undefined
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                    <span className="font-semibold inline-flex items-center gap-1.5">
+                      {item.isAc ? (
+                        <Zap className="w-3 h-3" style={{ color: item.active ? "var(--sb-accent)" : "var(--sb-muted)" }} />
+                      ) : (
+                        <BatteryMedium className="w-3 h-3" style={{ color: item.active ? "var(--sb-accent)" : "var(--sb-muted)" }} />
+                      )}
+                      {item.title}
                     </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="flex-1 min-w-0">
-                    <SelectField
-                      ariaLabel={item.title}
-                      value={selectedVal}
-                      options={defaultOptions}
-                      onChange={async (val) => {
-                        const nextCooling = decodeDefaultCooling(val, currentRpm);
-                        await onSaveConfig({
-                          ...config,
-                          [item.key]: {
-                            ...item.action,
-                            cooling: nextCooling,
-                          },
-                        });
-                      }}
-                    />
-                  </div>
-                  {isFixed && (
-                    <div className="flex items-center gap-1 shrink-0">
-                      <input
-                        type="number"
-                        min={status.device.capabilities?.min_rpm ?? 800}
-                        max={status.device.capabilities?.max_rpm ?? 4000}
-                        step={50}
-                        value={item.key === "ac_default" ? acFixedInput : batFixedInput}
-                        onChange={(e) => {
-                          if (item.key === "ac_default") setAcFixedInput(e.target.value);
-                          else setBatFixedInput(e.target.value);
+                    {item.active && (
+                      <span
+                        className="text-[10px] font-semibold px-1.5 h-5 inline-flex items-center rounded-md"
+                        style={{
+                          backgroundColor: "var(--sb-panel)",
+                          color: "var(--sb-accent)",
+                          border: "1px solid var(--sb-accent-border)",
                         }}
-                        onBlur={async () => {
-                          const raw = item.key === "ac_default" ? acFixedInput : batFixedInput;
-                          const v = Math.max(0, Math.min(5000, Number(raw) || currentRpm));
-                          if (item.key === "ac_default") setAcFixedInput(String(v));
-                          else setBatFixedInput(String(v));
+                      >
+                        {t(lang, "生效中", "Active")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 min-w-0">
+                      <SelectField
+                        ariaLabel={item.title}
+                        value={selectedVal}
+                        options={defaultOptions}
+                        onChange={async (val) => {
+                          const nextCooling = decodeDefaultCooling(val, currentRpm);
                           await onSaveConfig({
                             ...config,
                             [item.key]: {
                               ...item.action,
-                              cooling: { kind: "FixedRpm", value: v },
+                              cooling: nextCooling,
                             },
                           });
                         }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                        }}
-                        className="sb-input sb-mono !w-[86px] !h-9 text-right"
                       />
-                      <span className="text-[11px] sb-muted">RPM</span>
                     </div>
+                    {isFixed && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <input
+                          type="number"
+                          min={status.device.capabilities?.min_rpm ?? 800}
+                          max={status.device.capabilities?.max_rpm ?? 4000}
+                          step={50}
+                          value={item.key === "ac_default" ? acFixedInput : batFixedInput}
+                          onChange={(e) => {
+                            if (item.key === "ac_default") setAcFixedInput(e.target.value);
+                            else setBatFixedInput(e.target.value);
+                          }}
+                          onBlur={async () => {
+                            const raw = item.key === "ac_default" ? acFixedInput : batFixedInput;
+                            const v = Math.max(0, Math.min(5000, Number(raw) || currentRpm));
+                            if (item.key === "ac_default") setAcFixedInput(String(v));
+                            else setBatFixedInput(String(v));
+                            await onSaveConfig({
+                              ...config,
+                              [item.key]: {
+                                ...item.action,
+                                cooling: { kind: "FixedRpm", value: v },
+                              },
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                          }}
+                          className="sb-input sb-mono !w-[76px] !h-9 text-right"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Night Quiet Schedule Quick Card */}
+        <section className="xl:col-span-6 sb-surface p-4 space-y-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-2.5">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <span
+                className="sb-icon-badge mt-0.5"
+                style={{
+                  color: nightTrace?.applied_as_overlay ? "var(--sb-warn)" : "var(--sb-text-2)",
+                  backgroundColor: nightTrace?.applied_as_overlay
+                    ? "var(--sb-warn-soft)"
+                    : "var(--sb-panel-2)",
+                  borderColor: nightTrace?.applied_as_overlay
+                    ? "var(--sb-warn-border)"
+                    : "var(--sb-border)",
+                }}
+              >
+                <Moon className="w-3.5 h-3.5" />
+              </span>
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-[13.5px] font-semibold">
+                    {t(lang, "夜间静音定时（叠加限速）", "Night Quiet Schedule")}
+                  </h2>
+                  {nightTrace?.applied_as_overlay && (
+                    <span
+                      className="text-[10px] font-semibold px-1.5 h-5 inline-flex items-center rounded-md"
+                      style={{
+                        backgroundColor: "var(--sb-warn-soft)",
+                        color: "var(--sb-warn)",
+                        border: "1px solid var(--sb-warn-border)",
+                      }}
+                    >
+                      {t(lang, "限速生效", "Cap Active")}
+                    </span>
                   )}
                 </div>
+                <p className="text-[11.5px] sb-muted leading-snug">
+                  {t(
+                    lang,
+                    "到达指定时间段（支持跨午夜）后自动限制最高转速并可选关闭灯效。",
+                    "Caps maximum RPM and optionally turns off RGB during quiet hours.",
+                  )}
+                </p>
               </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Night Quiet Schedule Quick Card */}
-      <section className="sb-surface p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <h2 className="text-[13px] font-semibold">
-                {t(lang, "夜间静音定时（叠加限速）", "Night Quiet Schedule (Overlay Cap)")}
-              </h2>
-              {nightTrace?.applied_as_overlay && (
-                <span
-                  className="text-[10px] font-medium px-1.5 h-5 inline-flex items-center rounded"
-                  style={{
-                    backgroundColor: "var(--sb-warn-soft)",
-                    color: "var(--sb-warn)",
-                    border: "1px solid var(--sb-warn-border)",
-                  }}
-                >
-                  {t(lang, "当前限速生效", "Cap Active")}
-                </span>
-              )}
             </div>
-            <p className="text-[11.5px] sb-muted">
-              {t(
-                lang,
-                "到达指定时间段（支持跨午夜）后自动限制最高转速并可选关闭灯效，避免打游戏吵到他人。",
-                "Caps maximum RPM and optionally turns off RGB during quiet hours (supports midnight wrap).",
-              )}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] sb-muted">
-              {nightRule?.enabled ? t(lang, "已开启", "Enabled") : t(lang, "已关闭", "Disabled")}
-            </span>
-            <Switch
-              checked={nightRule?.enabled ?? false}
-              label={t(lang, "夜间静音定时开关", "Toggle night quiet schedule")}
-              onChange={(checked) => void updateNightRule((r) => ({ ...r, enabled: checked }))}
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12px]">
-          <div className="sb-inset p-3 space-y-1.5">
-            <span className="text-[11px] sb-text-2 block">
-              {t(lang, "时间段（跨午夜自动识别）", "Quiet Hours")}
-            </span>
-            <div className="flex items-center gap-2 sb-mono">
-              <input
-                type="time"
-                value={fmtHHMM(nightTw.start_hour, nightTw.start_minute)}
-                onChange={(e) => {
-                  const [sh, sm] = parseHHMM(e.target.value, nightTw.start_hour, nightTw.start_minute);
-                  void updateNightRule((r) => ({
-                    ...r,
-                    matchers: {
-                      ...r.matchers,
-                      time_window: { ...nightTw, start_hour: sh, start_minute: sm },
-                    },
-                  }));
-                }}
-                className="sb-input !h-8 flex-1 min-w-0 !text-[12px]"
-              />
-              <span className="sb-muted">–</span>
-              <input
-                type="time"
-                value={fmtHHMM(nightTw.end_hour, nightTw.end_minute)}
-                onChange={(e) => {
-                  const [eh, em] = parseHHMM(e.target.value, nightTw.end_hour, nightTw.end_minute);
-                  void updateNightRule((r) => ({
-                    ...r,
-                    matchers: {
-                      ...r.matchers,
-                      time_window: { ...nightTw, end_hour: eh, end_minute: em },
-                    },
-                  }));
-                }}
-                className="sb-input !h-8 flex-1 min-w-0 !text-[12px]"
-              />
-            </div>
-          </div>
-
-          <div className="sb-inset p-3 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] sb-text-2">
-                {t(lang, "最高转速上限", "Max RPM Cap")}
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[11px] sb-muted">
+                {nightRule?.enabled ? t(lang, "已开启", "On") : t(lang, "已关闭", "Off")}
               </span>
-              <div className="flex items-center gap-1">
-                {[1200, 1600, 1800, 2200].map((preset) => (
-                  <button
-                    key={preset}
-                    onClick={() =>
-                      void updateNightRule((r) => ({
-                        ...r,
-                        action: { ...r.action, max_rpm_cap: preset },
-                      }))
-                    }
-                    className="sb-mono text-[10px] px-1.5 h-5 rounded cursor-pointer"
-                    style={
-                      nightRule?.action.max_rpm_cap === preset
-                        ? {
-                            backgroundColor: "var(--sb-accent-soft)",
-                            color: "var(--sb-accent)",
-                            border: "1px solid var(--sb-accent-border)",
-                          }
-                        : {
-                            backgroundColor: "var(--sb-panel-2)",
-                            color: "var(--sb-muted)",
-                            border: "1px solid var(--sb-border)",
-                          }
-                    }
-                  >
-                    {preset}
-                  </button>
-                ))}
+              <Switch
+                checked={nightRule?.enabled ?? false}
+                label={t(lang, "夜间静音定时开关", "Toggle night quiet schedule")}
+                onChange={(checked) => void updateNightRule((r) => ({ ...r, enabled: checked }))}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12px]">
+            <div className="sb-inset p-3 space-y-1.5">
+              <span className="text-[11px] sb-text-2 block">
+                {t(lang, "时间段（跨午夜自动识别）", "Quiet Hours")}
+              </span>
+              <div className="flex items-center gap-1.5 sb-mono">
+                <input
+                  type="time"
+                  value={fmtHHMM(nightTw.start_hour, nightTw.start_minute)}
+                  onChange={(e) => {
+                    const [sh, sm] = parseHHMM(e.target.value, nightTw.start_hour, nightTw.start_minute);
+                    void updateNightRule((r) => ({
+                      ...r,
+                      matchers: {
+                        ...r.matchers,
+                        time_window: { ...nightTw, start_hour: sh, start_minute: sm },
+                      },
+                    }));
+                  }}
+                  className="sb-input !h-8 flex-1 min-w-0 !text-[12px]"
+                />
+                <span className="sb-muted">–</span>
+                <input
+                  type="time"
+                  value={fmtHHMM(nightTw.end_hour, nightTw.end_minute)}
+                  onChange={(e) => {
+                    const [eh, em] = parseHHMM(e.target.value, nightTw.end_hour, nightTw.end_minute);
+                    void updateNightRule((r) => ({
+                      ...r,
+                      matchers: {
+                        ...r.matchers,
+                        time_window: { ...nightTw, end_hour: eh, end_minute: em },
+                      },
+                    }));
+                  }}
+                  className="sb-input !h-8 flex-1 min-w-0 !text-[12px]"
+                />
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <input
-                type="number"
-                min={600}
-                max={4000}
-                step={50}
-                value={nightCapInput}
-                onChange={(e) => setNightCapInput(e.target.value)}
-                onBlur={() => {
-                  const val = Math.min(4000, Math.max(600, Number(nightCapInput) || 1600));
-                  setNightCapInput(String(val));
-                  void updateNightRule((r) => ({
-                    ...r,
-                    action: { ...r.action, max_rpm_cap: val },
-                  }));
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                }}
-                className="sb-input sb-mono !h-8 flex-1 text-right !text-[12px]"
-              />
-              <span className="text-[11px] sb-muted">RPM</span>
+
+            <div className="sb-inset p-3 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] sb-text-2">
+                  {t(lang, "最高转速上限", "Max RPM Cap")}
+                </span>
+                <div className="flex items-center gap-1">
+                  {[1200, 1600, 2200].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() =>
+                        void updateNightRule((r) => ({
+                          ...r,
+                          action: { ...r.action, max_rpm_cap: preset },
+                        }))
+                      }
+                      className="sb-mono text-[10px] px-1.5 h-5 rounded cursor-pointer transition-colors"
+                      style={
+                        nightRule?.action.max_rpm_cap === preset
+                          ? {
+                              backgroundColor: "var(--sb-accent-soft)",
+                              color: "var(--sb-accent)",
+                              border: "1px solid var(--sb-accent-border)",
+                            }
+                          : {
+                              backgroundColor: "var(--sb-panel)",
+                              color: "var(--sb-muted)",
+                              border: "1px solid var(--sb-border)",
+                            }
+                      }
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={600}
+                  max={4000}
+                  step={50}
+                  value={nightCapInput}
+                  onChange={(e) => setNightCapInput(e.target.value)}
+                  onBlur={() => {
+                    const val = Math.min(4000, Math.max(600, Number(nightCapInput) || 1600));
+                    setNightCapInput(String(val));
+                    void updateNightRule((r) => ({
+                      ...r,
+                      action: { ...r.action, max_rpm_cap: val },
+                    }));
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                  }}
+                  className="sb-input sb-mono !h-8 flex-1 text-right !text-[12px]"
+                />
+                <span className="text-[11px] sb-muted">RPM</span>
+              </div>
             </div>
           </div>
 
           <div
-            className="sb-inset p-3 flex items-center justify-between gap-2 cursor-pointer"
+            className="sb-inset px-3 py-2 flex items-center justify-between gap-2 cursor-pointer"
             onClick={() =>
               void updateNightRule((r) => ({
                 ...r,
@@ -879,12 +920,12 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
               }))
             }
           >
-            <div>
-              <span className="text-[12px] block">
+            <div className="min-w-0">
+              <span className="text-[12px] font-medium">
                 {t(lang, "夜间自动关闭 RGB 灯效", "Auto turn off RGB at night")}
               </span>
-              <span className="text-[10.5px] sb-muted block mt-0.5">
-                {t(lang, "退出夜间时段后自动恢复", "Restores automatically afterwards")}
+              <span className="text-[10.5px] sb-muted ml-2 hidden sm:inline">
+                {t(lang, "退出时段后自动恢复", "Restores afterwards")}
               </span>
             </div>
             <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
@@ -900,13 +941,13 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
               />
             </div>
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
 
       {/* Priority Rule Table */}
       <section className="sb-surface overflow-hidden">
         <div
-          className="px-4 h-9 grid grid-cols-[68px_1fr_170px_132px] gap-3 items-center text-[11px] font-medium sb-muted"
+          className="px-4 h-10 grid grid-cols-[76px_1fr_170px_138px] gap-3 items-center sb-eyebrow"
           style={{
             backgroundColor: "var(--sb-panel-2)",
             borderBottom: "1px solid var(--sb-border)",
@@ -940,33 +981,51 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
               return (
                 <div
                   key={rule.id}
-                  className="px-4 py-3 grid grid-cols-1 md:grid-cols-[68px_1fr_170px_132px] gap-3 items-center transition-colors"
+                  className="relative px-4 py-3.5 grid grid-cols-1 md:grid-cols-[76px_1fr_170px_138px] gap-3 items-center transition-colors hover:bg-[var(--sb-panel-2)]"
                   style={{
                     backgroundColor: isWinner
                       ? "var(--sb-accent-soft)"
                       : isOverlay
                         ? "var(--sb-warn-soft)"
-                        : "transparent",
+                        : undefined,
                   }}
                 >
+                  {(isWinner || isOverlay) && (
+                    <span
+                      className="absolute left-0 top-0 bottom-0 w-[3px]"
+                      style={{
+                        backgroundColor: isWinner ? "var(--sb-accent)" : "var(--sb-warn)",
+                      }}
+                    />
+                  )}
                   {/* Priority column */}
                   <div className="flex md:flex-col items-center md:items-start gap-1">
-                    <div className="inline-flex items-center gap-1">
-                      <span className="sb-mono text-[12px] font-semibold">
+                    <div className="inline-flex items-center gap-1.5">
+                      <span
+                        className="sb-mono text-[11.5px] font-semibold px-1.5 h-6 inline-flex items-center rounded-md"
+                        style={{
+                          backgroundColor: "var(--sb-panel-2)",
+                          border: "1px solid var(--sb-border-strong)",
+                        }}
+                      >
                         P{rule.priority}
                       </span>
-                      <div className="flex flex-col leading-none">
+                      <div className="flex flex-col leading-none gap-0.5">
                         <button
+                          type="button"
                           onClick={() => handleNudge(rule.id, 50)}
-                          className="sb-muted hover:opacity-100 opacity-70 cursor-pointer"
+                          className="sb-muted hover:text-[var(--sb-text)] cursor-pointer transition-colors"
                           title="+50"
+                          aria-label={t(lang, `提高 ${rule.name} 优先级`, `Increase ${rule.name} priority`)}
                         >
                           <ArrowUp className="w-3 h-3" />
                         </button>
                         <button
+                          type="button"
                           onClick={() => handleNudge(rule.id, -50)}
-                          className="sb-muted hover:opacity-100 opacity-70 cursor-pointer"
+                          className="sb-muted hover:text-[var(--sb-text)] cursor-pointer transition-colors"
                           title="-50"
+                          aria-label={t(lang, `降低 ${rule.name} 优先级`, `Decrease ${rule.name} priority`)}
                         >
                           <ArrowDown className="w-3 h-3" />
                         </button>
@@ -1097,24 +1156,30 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                       />
                     </div>
                     <button
+                      type="button"
                       onClick={() => setShareRule(rule)}
-                      className="w-7 h-7 rounded-md inline-flex items-center justify-center sb-text-2 cursor-pointer hover:bg-[var(--sb-panel-2)]"
+                      className="w-7 h-7 rounded-md inline-flex items-center justify-center sb-text-2 cursor-pointer hover:bg-[var(--sb-panel-2)] hover:text-[var(--sb-text)] transition-colors"
                       title={t(lang, "分享/导出规则 JSON", "Share Rule JSON")}
+                      aria-label={t(lang, `分享规则 ${rule.name}`, `Share rule ${rule.name}`)}
                     >
                       <Share2 className="w-3.5 h-3.5" />
                     </button>
                     <button
+                      type="button"
                       onClick={() => setEditing(JSON.parse(JSON.stringify(rule)))}
-                      className="w-7 h-7 rounded-md inline-flex items-center justify-center sb-text-2 cursor-pointer hover:bg-[var(--sb-panel-2)]"
+                      className="w-7 h-7 rounded-md inline-flex items-center justify-center sb-text-2 cursor-pointer hover:bg-[var(--sb-panel-2)] hover:text-[var(--sb-text)] transition-colors"
                       title={t(lang, "编辑", "Edit")}
+                      aria-label={t(lang, `编辑规则 ${rule.name}`, `Edit rule ${rule.name}`)}
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleDelete(rule.id)}
-                      className="w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer hover:bg-[var(--sb-danger-soft)]"
+                      className="w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer hover:bg-[var(--sb-danger-soft)] transition-colors"
                       style={{ color: "var(--sb-danger)" }}
                       title={t(lang, "删除", "Delete")}
+                      aria-label={t(lang, `删除规则 ${rule.name}`, `Delete rule ${rule.name}`)}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1389,16 +1454,14 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
       {/* Rule Editor Modal */}
       {editing && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sb-modal-backdrop"
           onClick={() => setEditing(null)}
         >
           <div
-            className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-lg p-5 space-y-4"
-            style={{
-              backgroundColor: "var(--sb-panel)",
-              border: "1px solid var(--sb-border-strong)",
-            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t(lang, "编辑优先级规则", "Edit Rule")}
+            className="w-full max-w-2xl max-h-[88vh] overflow-y-auto sb-modal-panel p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1972,16 +2035,14 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
       {/* Running Process Picker Modal */}
       {procModalOpen && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 sb-modal-backdrop"
           onClick={() => setProcModalOpen(false)}
         >
           <div
-            className="w-full max-w-xl max-h-[80vh] flex flex-col rounded-lg p-5 space-y-3"
-            style={{
-              backgroundColor: "var(--sb-panel)",
-              border: "1px solid var(--sb-border-strong)",
-            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t(lang, "选择运行进程", "Pick Running Process")}
+            className="w-full max-w-xl max-h-[80vh] flex flex-col sb-modal-panel p-5 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
@@ -2137,16 +2198,14 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
       {/* Auto-detected Game Libraries Modal */}
       {gameModalOpen && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 sb-modal-backdrop"
           onClick={() => setGameModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg rounded-lg p-5 space-y-3"
-            style={{
-              backgroundColor: "var(--sb-panel)",
-              border: "1px solid var(--sb-border-strong)",
-            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t(lang, "检测到的游戏库目录", "Detected Game Libraries")}
+            className="w-full max-w-lg sb-modal-panel p-5 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -2246,16 +2305,14 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
       {/* Share Single Rule Modal */}
       {shareRule && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sb-modal-backdrop"
           onClick={() => setShareRule(null)}
         >
           <div
-            className="w-full max-w-lg rounded-lg p-5 space-y-3"
-            style={{
-              backgroundColor: "var(--sb-panel)",
-              border: "1px solid var(--sb-border-strong)",
-            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t(lang, "分享规则", "Share Rule")}
+            className="w-full max-w-lg sb-modal-panel p-5 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -2316,16 +2373,14 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
       {/* Import Single Rule Modal */}
       {importModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: "rgba(0, 0, 0, 0.62)" }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 sb-modal-backdrop"
           onClick={() => setImportModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg rounded-lg p-5 space-y-3"
-            style={{
-              backgroundColor: "var(--sb-panel)",
-              border: "1px solid var(--sb-border-strong)",
-            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t(lang, "导入场景规则 (JSON)", "Import Rule (JSON)")}
+            className="w-full max-w-lg sb-modal-panel p-5 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">

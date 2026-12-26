@@ -101,7 +101,7 @@ export const MiniWidget: React.FC = () => {
   return (
     <div
       onWheel={handleWheel}
-      className={`w-screen h-screen overflow-hidden flex flex-col justify-between p-2.5 select-none ${
+      className={`relative w-screen h-screen overflow-hidden flex flex-col justify-between p-2.5 pt-3 select-none ${
         theme === "light" ? "theme-light" : ""
       }`}
       style={{
@@ -110,6 +110,13 @@ export const MiniWidget: React.FC = () => {
         border: "1px solid var(--sb-border-strong)",
       }}
     >
+      {/* Top thermal/RPM status strip */}
+      <span
+        aria-hidden="true"
+        className="absolute top-0 left-0 right-0 h-[2.5px] transition-colors"
+        style={{ backgroundColor: rpmColor }}
+      />
+
       {/* Draggable header */}
       <div
         data-tauri-drag-region
@@ -122,7 +129,7 @@ export const MiniWidget: React.FC = () => {
           />
           <span
             data-tauri-drag-region
-            className="text-[11px] font-medium truncate"
+            className="text-[11px] font-semibold truncate"
             style={{ color: "var(--sb-text-2)" }}
           >
             {ev?.manual_override_active
@@ -134,18 +141,22 @@ export const MiniWidget: React.FC = () => {
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <button
+            type="button"
             onClick={() => void api.showMainWindow()}
-            className="w-5 h-5 rounded inline-flex items-center justify-center hover:opacity-100 opacity-70 cursor-pointer"
+            className="w-5 h-5 rounded inline-flex items-center justify-center hover:bg-[var(--sb-panel-2)] opacity-75 hover:opacity-100 cursor-pointer transition-colors"
             style={{ color: "var(--sb-text-2)" }}
             title={lang === "en-US" ? "Open Main Window" : "打开主界面"}
+            aria-label={lang === "en-US" ? "Open Main Window" : "打开主界面"}
           >
             <Maximize2 className="w-3 h-3" />
           </button>
           <button
+            type="button"
             onClick={() => void api.toggleMiniWidget(false)}
-            className="w-5 h-5 rounded inline-flex items-center justify-center hover:opacity-100 opacity-70 cursor-pointer"
+            className="w-5 h-5 rounded inline-flex items-center justify-center hover:bg-[var(--sb-panel-2)] opacity-75 hover:opacity-100 cursor-pointer transition-colors"
             style={{ color: "var(--sb-text-2)" }}
             title={lang === "en-US" ? "Hide Widget" : "隐藏悬浮窗"}
+            aria-label={lang === "en-US" ? "Hide Widget" : "隐藏悬浮窗"}
           >
             <X className="w-3 h-3" />
           </button>
@@ -160,19 +171,19 @@ export const MiniWidget: React.FC = () => {
         <div data-tauri-drag-region className="flex items-baseline gap-2.5 text-[11px] sb-mono">
           <span data-tauri-drag-region className="inline-flex items-baseline gap-1">
             <span className="sb-muted text-[9.5px]">CPU</span>
-            <strong className="text-[12.5px]">
+            <strong className="text-[12.5px]" style={{ color: "var(--sb-accent)" }}>
               {formatTemp(status?.telemetry?.cpu_temp_c, tempUnit)}
             </strong>
           </span>
           <span data-tauri-drag-region className="inline-flex items-baseline gap-1">
             <span className="sb-muted text-[9.5px]">GPU</span>
-            <strong className="text-[12.5px]">
+            <strong className="text-[12.5px]" style={{ color: "var(--sb-cyan)" }}>
               {formatTemp(status?.telemetry?.gpu_temp_c, tempUnit)}
             </strong>
           </span>
         </div>
         <div data-tauri-drag-region className="sb-mono flex items-baseline gap-0.5">
-          <span className="text-[19px] font-bold leading-none" style={{ color: rpmColor }}>
+          <span className="text-[20px] font-bold leading-none" style={{ color: rpmColor }}>
             {connected && rpm != null ? rpm : "--"}
           </span>
           <span className="text-[9.5px] sb-muted">RPM</span>
@@ -195,8 +206,10 @@ export const MiniWidget: React.FC = () => {
           return (
             <button
               key={String(val)}
+              type="button"
+              aria-pressed={active}
               onClick={() => void applyGear(val)}
-              className="h-6 rounded text-[11px] font-medium sb-mono cursor-pointer transition-colors"
+              className="h-6 rounded-md text-[11px] font-semibold sb-mono cursor-pointer transition-colors hover:brightness-105"
               style={
                 active
                   ? {

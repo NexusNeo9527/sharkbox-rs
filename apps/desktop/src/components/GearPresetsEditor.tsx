@@ -131,14 +131,14 @@ export const GearPresetsEditor: React.FC<Props> = ({
           };
 
   const inner = (
-    <div className={compact ? "space-y-3" : "p-4 space-y-3.5"}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-[11.5px] min-w-0">
+    <div className={compact ? "space-y-3" : "p-5 space-y-4"}>
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-[12px] min-w-0">
           <span className="font-semibold">
             {t(lang, "档位转速配置", "Gear RPM Presets")}
           </span>
           <span
-            className="sb-mono text-[10px] px-1.5 h-5 inline-flex items-center rounded sb-muted"
+            className="sb-mono text-[10px] px-1.5 h-5 inline-flex items-center rounded-md sb-muted"
             style={{
               backgroundColor: "var(--sb-panel-2)",
               border: "1px solid var(--sb-border)",
@@ -147,14 +147,14 @@ export const GearPresetsEditor: React.FC<Props> = ({
             {status.device.brand || profileKey}
           </span>
           <span
-            className="text-[10px] px-1.5 h-5 inline-flex items-center rounded font-medium"
+            className="text-[10px] px-1.5 h-5 inline-flex items-center rounded-md font-semibold"
             style={sourceStyle}
           >
             {formatGearSource(status.gear_source, lang)}
           </span>
           {toast && (
             <span
-              className="inline-flex items-center gap-1 text-[10.5px] font-medium"
+              className="inline-flex items-center gap-1 text-[11px] font-medium"
               style={{ color: "var(--sb-accent)" }}
             >
               <Check className="w-3 h-3" />
@@ -166,6 +166,7 @@ export const GearPresetsEditor: React.FC<Props> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           {status.device.connected && (
             <button
+              type="button"
               onClick={handleSyncFirmware}
               disabled={syncing}
               className="sb-btn-secondary !h-7 !px-2.5 text-[11px]"
@@ -180,17 +181,19 @@ export const GearPresetsEditor: React.FC<Props> = ({
             </button>
           )}
           <button
+            type="button"
             onClick={handleReset}
             disabled={!isCustom}
-            className="sb-btn-secondary !h-7 !px-2.5 text-[11px] disabled:opacity-40"
+            className="sb-btn-secondary !h-7 !px-2.5 text-[11px]"
           >
             <RotateCcw className="w-3 h-3" />
             {t(lang, "恢复默认", "Reset")}
           </button>
           <button
+            type="button"
             onClick={handleSave}
             disabled={!dirty}
-            className="sb-btn-primary !h-7 !px-2.5 text-[11px] disabled:opacity-40"
+            className="sb-btn-primary !h-7 !px-2.5 text-[11px]"
           >
             <Save className="w-3 h-3" />
             {t(lang, "保存档位", "Save")}
@@ -200,7 +203,7 @@ export const GearPresetsEditor: React.FC<Props> = ({
 
       {err && (
         <div
-          className="rounded-md px-3 py-2 text-[11.5px]"
+          className="rounded-lg px-3 py-2 text-[11.5px]"
           style={{
             backgroundColor: "var(--sb-danger-soft)",
             border: "1px solid var(--sb-danger-border)",
@@ -212,46 +215,62 @@ export const GearPresetsEditor: React.FC<Props> = ({
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        {draft.map((g, idx) => (
-          <div
-            key={g.gear}
-            className="sb-inset px-3 py-2 flex items-center gap-2.5 text-[11.5px]"
-          >
-            <span className="font-medium w-[58px] shrink-0 whitespace-nowrap">
-              {g.gear} {t(lang, g.label_zh, g.label_en)}
-            </span>
-            <input
-              type="range"
-              min={sliderMin}
-              max={sliderMax}
-              step={10}
-              value={Math.min(sliderMax, Math.max(sliderMin, g.rpm))}
-              onChange={(e) => {
-                const rpm = Number(e.target.value);
-                setDraft((prev) =>
-                  prev.map((item, i) => (i === idx ? { ...item, rpm } : item)),
-                );
-              }}
-              className="flex-1 min-w-0"
-              aria-label={`${g.gear} ${g.label_en} RPM`}
-            />
-            <input
-              type="number"
-              min={300}
-              max={8000}
-              step={10}
-              value={g.rpm}
-              onChange={(e) => {
-                const rpm = Number(e.target.value) || 0;
-                setDraft((prev) =>
-                  prev.map((item, i) => (i === idx ? { ...item, rpm } : item)),
-                );
-              }}
-              className="sb-input sb-mono !h-7 !w-[74px] text-right !text-[11.5px] shrink-0"
-            />
-            <span className="text-[10px] sb-muted shrink-0">RPM</span>
-          </div>
-        ))}
+        {draft.map((g, idx) => {
+          const isMax = idx === draft.length - 1 && draft.length >= 4;
+          return (
+            <div
+              key={g.gear}
+              className="sb-inset p-3 flex items-center gap-3 text-[12px]"
+            >
+              <span
+                className="sb-mono text-[10.5px] font-bold w-7 h-7 rounded-md inline-flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor: isMax ? "var(--sb-danger-soft)" : "var(--sb-accent-soft)",
+                  color: isMax ? "var(--sb-danger)" : "var(--sb-accent)",
+                  border: `1px solid ${isMax ? "var(--sb-danger-border)" : "var(--sb-accent-border)"}`,
+                }}
+              >
+                G{g.gear}
+              </span>
+              <span className="font-medium w-10 shrink-0 truncate">
+                {t(lang, g.label_zh, g.label_en)}
+              </span>
+              <input
+                type="range"
+                min={sliderMin}
+                max={sliderMax}
+                step={10}
+                value={Math.min(sliderMax, Math.max(sliderMin, g.rpm))}
+                onChange={(e) => {
+                  const rpm = Number(e.target.value);
+                  setDraft((prev) =>
+                    prev.map((item, i) => (i === idx ? { ...item, rpm } : item)),
+                  );
+                }}
+                className="flex-1 min-w-0"
+                aria-label={`${g.gear} ${g.label_en} RPM`}
+              />
+              <div className="flex items-center gap-1 shrink-0">
+                <input
+                  type="number"
+                  min={300}
+                  max={8000}
+                  step={10}
+                  value={g.rpm}
+                  onChange={(e) => {
+                    const rpm = Number(e.target.value) || 0;
+                    setDraft((prev) =>
+                      prev.map((item, i) => (i === idx ? { ...item, rpm } : item)),
+                    );
+                  }}
+                  className="sb-input sb-mono !h-7 !w-[72px] text-right !text-[11.5px]"
+                  aria-label={`${g.gear} ${g.label_en} RPM input`}
+                />
+                <span className="text-[10px] sb-muted">RPM</span>
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {!compact && (
@@ -269,10 +288,11 @@ export const GearPresetsEditor: React.FC<Props> = ({
   if (compact) {
     return (
       <div
-        className="rounded-md p-3"
+        className="rounded-[10px] p-3"
         style={{
           backgroundColor: "var(--sb-panel)",
           border: "1px solid var(--sb-border-strong)",
+          boxShadow: "inset 0 1px 0 var(--sb-specular)",
         }}
       >
         {inner}

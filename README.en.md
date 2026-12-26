@@ -72,7 +72,7 @@ Grab the latest build from [**GitHub Releases**](https://github.com/NexusNeo9527
 | Gear RPMs | Fixed | Live firmware sync + per-brand presets + user customization |
 | Cooling Control | Fixed presets | Draggable curves with hysteresis & ramp limits |
 | Per-App Automation | None | Global AC/Battery defaults + rule engine + inline pickers |
-| Themes & Languages | Dark only | Dark / Light themes, English / 简体中文 |
+| Themes & Languages | Dark only | Precision Instrument Dark / Light themes, one-click sidebar theme & language switch |
 
 ---
 
@@ -91,16 +91,17 @@ Grab the latest build from [**GitHub Releases**](https://github.com/NexusNeo9527
 
 ### Smart Cooling & App Rules
 - **Global Default Policy (AC / Battery)**: Directly lock everyday fallback to fixed Gear 2 (or any gear, curve, custom RPM, or Fan Off) right at the top of **App Rules**.
-- **Draggable Fan Curves**: Drag control nodes with `CPU`, `GPU`, max, or weighted blend sensors, hysteresis, and asymmetric ramp-rate limiting.
+- **Draggable Fan Curves**: Drag control nodes with a live operating-point dot on the curve, supporting `CPU`, `GPU`, max, or weighted blend sensors, hysteresis, and asymmetric ramp-rate limiting.
 - **Process-Aware Auto Rules**: Browse `.exe` files, pick any folder, select running apps, or import game library folders right inside the rule editor (background utilities like Wallpaper Engine are automatically skipped), with `Running`, `Foreground`, and `Fullscreen` scopes, delays, cooldown hold, and per-rule RGB triggers.
 - **Night Quiet Schedule Card**: One-click midnight-crossing RPM cap and optional auto RGB-off right inside **App Rules**.
 - **Thermal History & Session Reports**: 30-minute rolling CPU/GPU/RPM chart with auto/manual game session recording and side-by-side comparison (ΔCPU / ΔGPU / ΔRPM).
 
 ### RGB Lighting, Audio Sync & LCD Display
-- **RGB & Audio Sync**: 7 lighting modes, custom colors, brightness/speed controls, BRB03 decorative/gear lighting, and live system audio spectrum sync.
-- **LCD Layouts & Wallpapers**: Customizable screen layout templates and a built-in `428×142` wallpaper cropper & uploader.
+- **RGB & Audio Sync**: 7 lighting modes, custom colors, brightness/speed controls, a live color-synced breathing RGB preview strip, BRB03 decorative/gear lighting, and live system audio spectrum sync.
+- **LCD Layouts & Wallpapers**: Machined matte OLED/LCD bezel preview, customizable screen layout templates, and a built-in `428×142` wallpaper cropper & uploader.
 
 ### Everyday Polish
+- **Precision Hardware Instrument UI**: Dark carbon & anodized-silver Light themes, one-click sidebar theme & language toggles, grouped top-bar telemetry capsule, keyboard-navigable menus, and `prefers-reduced-motion` support.
 - **Desktop Mini Widget**: Always-on-top compact HUD with live temps, RPM, quick gear buttons, and mouse-wheel cycling.
 - **Switch Toast & Optional Chime**: Subtle notification and optional ascending/descending sound when active rules or gears change.
 - **Centered startup & single-instance guard**: Always opens centered on screen and reuses the existing window instead of spawning duplicates.

@@ -46,6 +46,12 @@ pub struct GeneralSettings {
     pub sleep_fan_off: bool,
     #[serde(default = "default_true")]
     pub global_hotkeys_enabled: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_rule_switch: bool,
+    #[serde(default)]
+    pub notify_sound_enabled: bool,
+    #[serde(default)]
+    pub show_mini_widget_on_startup: bool,
     pub lcd_push_enabled: bool,
     pub lcd_push_interval_ms: u64,
     pub lhm_url: Option<String>,
@@ -75,6 +81,9 @@ impl Default for GeneralSettings {
             start_minimized: false,
             sleep_fan_off: true,
             global_hotkeys_enabled: true,
+            notify_on_rule_switch: true,
+            notify_sound_enabled: false,
+            show_mini_widget_on_startup: false,
             lcd_push_enabled: true,
             lcd_push_interval_ms: 2000,
             lhm_url: None,

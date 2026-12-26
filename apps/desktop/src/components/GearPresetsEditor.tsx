@@ -88,13 +88,13 @@ export const GearPresetsEditor: React.FC<Props> = ({
     try {
       const fwGears = await api.syncDeviceGears();
       setDraft(fwGears.map((g) => ({ ...g })));
-      if (config.gear_profiles?.[profileKey]) {
-        const nextProfiles = { ...config.gear_profiles };
-        delete nextProfiles[profileKey];
-        await onSaveConfig({ ...config, gear_profiles: nextProfiles });
-      }
-      if (onSynced) await onSynced();
-      showToast(t(lang, "已同步原版设备档位", "Synced firmware gears"));
+      showToast(
+        t(
+          lang,
+          "已读取设备当前 1~4 档，点击「保存档位」即可应用",
+          "Loaded device gears — click Save to apply",
+        ),
+      );
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {

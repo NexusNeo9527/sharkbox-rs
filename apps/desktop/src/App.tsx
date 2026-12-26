@@ -4,11 +4,14 @@ import {
   LayoutGrid,
   ListFilter,
   Monitor,
+  PictureInPicture2,
   RefreshCw,
   Settings,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
-import { api } from "./lib/api";
+import { api, isTauri } from "./lib/api";
+import { playSwitchChime } from "./lib/chime";
 import type {
   AppConfig,
   EngineStatus,
@@ -17,7 +20,7 @@ import type {
   RgbEffectConfig,
   UpdateCheckResult,
 } from "./lib/types";
-import { formatTemp, t } from "./lib/i18n";
+import { formatCoolingAction, formatTemp, t } from "./lib/i18n";
 import { DashboardView } from "./components/DashboardView";
 import { CoolingView } from "./components/CoolingView";
 import { RulesView } from "./components/RulesView";
@@ -117,11 +120,22 @@ export function App() {
   const [reconnecting, setReconnecting] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [scanTrigger, setScanTrigger] = useState(0);
+  const [widgetVisible, setWidgetVisible] = useState(false);
+  const [switchToast, setSwitchToast] = useState<{
+    id: number;
+    title: string;
+    detail: string;
+  } | null>(null);
 
   const [historyCpu, setHistoryCpu] = useState<number[]>([]);
   const [historyGpu, setHistoryGpu] = useState<number[]>([]);
   const [historyRpm, setHistoryRpm] = useState<number[]>([]);
   const lastTelemetryTsRef = useRef<number | null>(null);
+  const lastEventTsRef = useRef<number | null>(null);
+  const lastTargetRpmRef = useRef<number | null>(null);
+  const configRef = useRef<AppConfig | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  configRef.current = config;
 
   const poll = useCallback(async () => {
     try {
@@ -137,6 +151,46 @@ export function App() {
         setHistoryGpu((prev) => [...prev.slice(-59), gpu]);
         setHistoryRpm((prev) => [...prev.slice(-59), rpm]);
       }
+
+      const newestEv = s.history?.[0];
+      if (newestEv) {
+        if (lastEventTsRef.current === null) {
+          lastEventTsRef.current = newestEv.timestamp_ms;
+          lastTargetRpmRef.current = s.target_rpm;
+        } else if (newestEv.timestamp_ms > lastEventTsRef.current) {
+          const prevRpm = lastTargetRpmRef.current;
+          lastEventTsRef.current = newestEv.timestamp_ms;
+          lastTargetRpmRef.current = s.target_rpm;
+          const cfgNow = configRef.current;
+          const langNow = cfgNow?.general.language ?? "zh-CN";
+          if (cfgNow?.general.notify_on_rule_switch !== false) {
+            const detail = formatCoolingAction(
+              newestEv.resolved_action.cooling,
+              langNow,
+              cfgNow?.curves,
+              s.effective_gears,
+            );
+            setSwitchToast({
+              id: newestEv.timestamp_ms,
+              title: newestEv.reason,
+              detail,
+            });
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+            toastTimerRef.current = setTimeout(() => setSwitchToast(null), 3500);
+          }
+          if (cfgNow?.general.notify_sound_enabled) {
+            const dir =
+              prevRpm != null && s.target_rpm != null
+                ? s.target_rpm > prevRpm
+                  ? "up"
+                  : s.target_rpm < prevRpm
+                    ? "down"
+                    : "neutral"
+                : "neutral";
+            playSwitchChime(dir);
+          }
+        }
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
@@ -146,9 +200,21 @@ export function App() {
     api.getConfig().then(setConfig).catch(() => {});
     api.getSpecs().then(setSpecs).catch(() => {});
     api.checkForUpdates().then(setUpdateResult).catch(() => {});
+    if (isTauri()) {
+      api.isMiniWidgetVisible().then(setWidgetVisible).catch(() => {});
+    }
     poll();
     const timer = setInterval(poll, 400);
-    return () => clearInterval(timer);
+    const widgetTimer = isTauri()
+      ? setInterval(() => {
+          api.isMiniWidgetVisible().then(setWidgetVisible).catch(() => {});
+        }, 1500)
+      : null;
+    return () => {
+      clearInterval(timer);
+      if (widgetTimer) clearInterval(widgetTimer);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, [poll]);
 
   const lang = config?.general.language ?? "zh-CN";
@@ -396,6 +462,32 @@ export function App() {
             >
               {activeModeLabel}
             </span>
+            {isTauri() && (
+              <button
+                onClick={async () => {
+                  const next = await api.toggleMiniWidget();
+                  setWidgetVisible(next);
+                }}
+                className="inline-flex items-center gap-1 h-6 px-2 rounded text-[11px] font-medium cursor-pointer"
+                style={
+                  widgetVisible
+                    ? {
+                        backgroundColor: "var(--sb-accent-soft)",
+                        color: "var(--sb-accent)",
+                        border: "1px solid var(--sb-accent-border)",
+                      }
+                    : {
+                        backgroundColor: "var(--sb-panel-2)",
+                        color: "var(--sb-text-2)",
+                        border: "1px solid var(--sb-border)",
+                      }
+                }
+                title={t(lang, "打开或隐藏桌面悬浮迷你窗", "Toggle desktop mini widget")}
+              >
+                <PictureInPicture2 className="w-3 h-3" />
+                <span className="hidden lg:inline">{t(lang, "悬浮窗", "Widget")}</span>
+              </button>
+            )}
             {updateResult?.has_update && (
               <button
                 onClick={() => setTab("settings")}
@@ -505,6 +597,35 @@ export function App() {
           </div>
         </main>
       </div>
+
+      {/* Rule / Gear switch notification toast */}
+      {switchToast && (
+        <div
+          key={switchToast.id}
+          className="fixed bottom-4 right-4 z-50 rounded-lg px-3.5 py-2.5 flex items-center gap-3 shadow-lg max-w-[340px]"
+          style={{
+            backgroundColor: "var(--sb-panel)",
+            border: "1px solid var(--sb-accent-border)",
+            color: "var(--sb-text)",
+          }}
+        >
+          <span
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ backgroundColor: "var(--sb-accent)" }}
+          />
+          <div className="min-w-0 text-[12px]">
+            <div className="font-medium truncate">{switchToast.title}</div>
+            <div className="sb-mono text-[11px] sb-muted truncate">{switchToast.detail}</div>
+          </div>
+          <button
+            onClick={() => setSwitchToast(null)}
+            className="w-5 h-5 rounded inline-flex items-center justify-center sb-muted hover:opacity-100 opacity-70 cursor-pointer shrink-0"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

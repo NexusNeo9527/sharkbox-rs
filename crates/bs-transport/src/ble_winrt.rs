@@ -23,10 +23,10 @@ use windows::Storage::Streams::{DataReader, DataWriter};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 use crate::{
-    has_cooler_keyword, has_non_cooler_keyword, is_blocked_ble_service, is_cooler_candidate_ble,
-    BleDeviceInfo, CharacteristicInfo, CoolerModel, CoolerTransport, DriverRegistry, RawPacket,
-    TransportError, TransportInfo, TransportKind, CHAR_UUID_AE04, CHAR_UUID_AE10,
-    SERVICE_UUID_AE30,
+    has_ae30_service, has_cooler_keyword, has_non_cooler_keyword, is_blocked_ble_service,
+    is_cooler_candidate_ble, BleDeviceInfo, CharacteristicInfo, CoolerModel, CoolerTransport,
+    DriverRegistry, RawPacket, TransportError, TransportInfo, TransportKind, CHAR_UUID_AE04,
+    CHAR_UUID_AE10, SERVICE_UUID_AE30,
 };
 
 fn uuid_from_16bit(short: u16) -> GUID {
@@ -226,7 +226,11 @@ pub async fn discover_paired_devices(
                 Err(_) => (None, parse_ble_address_from_id(&id), Vec::new()),
             };
 
-            if !include_all && service_uuids.iter().any(|u| is_blocked_ble_service(u)) {
+            if !include_all
+                && !is_blackshark_cooler(&name)
+                && !(has_ae30_service(&service_uuids) && has_cooler_keyword(&name))
+                && service_uuids.iter().any(|u| is_blocked_ble_service(u))
+            {
                 continue;
             }
 

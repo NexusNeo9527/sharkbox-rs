@@ -4,6 +4,7 @@ import type { AppConfig, CurvePoint, EngineStatus, FanCurve } from "../lib/types
 import { formatTemp, t } from "../lib/i18n";
 import { SelectField } from "./ui";
 import { GearPresetsEditor } from "./GearPresetsEditor";
+import { ThermalHistoryPanel } from "./ThermalHistoryPanel";
 
 interface Props {
   config: AppConfig;
@@ -56,6 +57,7 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig, onR
   const [draft, setDraft] = useState<AppConfig>(config);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const [savedToast, setSavedToast] = useState(false);
+  const [subTab, setSubTab] = useState<"curves" | "history">("curves");
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
@@ -152,6 +154,46 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig, onR
 
   return (
     <div className="space-y-4">
+      {/* Sub-view switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="inline-flex items-center p-0.5 rounded-md gap-0.5"
+          style={{ backgroundColor: "var(--sb-panel-2)", border: "1px solid var(--sb-border)" }}
+        >
+          {(
+            [
+              ["curves", t(lang, "温控曲线与档位", "Curves & Gears")],
+              ["history", t(lang, "温度历史与会话报告", "Thermal History & Reports")],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setSubTab(id)}
+              className="h-7 px-3 rounded text-[12px] font-medium cursor-pointer transition-colors"
+              style={
+                subTab === id
+                  ? {
+                      backgroundColor: "var(--sb-panel)",
+                      color: "var(--sb-text)",
+                      border: "1px solid var(--sb-border-strong)",
+                    }
+                  : { color: "var(--sb-text-2)", border: "1px solid transparent" }
+              }
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {subTab === "history" ? (
+        <ThermalHistoryPanel
+          lang={lang}
+          tempUnit={tempUnit}
+          maxRpm={status.device.capabilities?.max_rpm ?? 4000}
+        />
+      ) : (
+        <>
       {/* Toolbar: curve tabs + actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -689,6 +731,8 @@ export const CoolingView: React.FC<Props> = ({ config, status, onSaveConfig, onR
         onSaveConfig={onSaveConfig}
         onSynced={onRefreshStatus}
       />
+        </>
+      )}
     </div>
   );
 };

@@ -59,6 +59,8 @@ pub struct RuleMatcher {
     #[serde(default)]
     pub process_names: Vec<String>,
     #[serde(default)]
+    pub exclude_process_names: Vec<String>,
+    #[serde(default)]
     pub path_globs: Vec<String>,
     #[serde(default)]
     pub window_title_contains: Vec<String>,
@@ -280,6 +282,39 @@ fn compile_glob(pattern: &str) -> Option<GlobMatcher> {
         .map(|g| g.compile_matcher())
 }
 
+/// Background utilities and launchers that frequently reside inside Steam/WeGame/game
+/// library folders but should never trigger game-library `path_globs` rules.
+fn is_builtin_non_game_utility(name_low: &str) -> bool {
+    matches!(
+        name_low,
+        "wallpaper32.exe"
+            | "wallpaper64.exe"
+            | "webwallpaper32.exe"
+            | "ui32.exe"
+            | "applicationwallpaperinject32.exe"
+            | "applicationwallpaperinject64.exe"
+            | "losslessscaling.exe"
+            | "translucenttb.exe"
+            | "soundpad.exe"
+            | "crosshairx.exe"
+            | "steamwebhelper.exe"
+            | "steam.exe"
+            | "crashpad_handler.exe"
+            | "crashreporter.exe"
+            | "unitycrashhandler64.exe"
+            | "unitycrashhandler32.exe"
+            | "unrealcefsubprocess.exe"
+            | "wegame.exe"
+            | "tgp_daemon.exe"
+            | "rail.exe"
+            | "crossproxy.exe"
+            | "eadesktop.exe"
+            | "epicgameslauncher.exe"
+            | "upc.exe"
+            | "battle.net.exe"
+    )
+}
+
 fn check_rule_raw_match(rule: &PriorityRule, ctx: &EvalContext) -> (bool, Option<String>) {
     let m = &rule.matchers;
 
@@ -358,6 +393,12 @@ fn check_rule_raw_match(rule: &PriorityRule, ctx: &EvalContext) -> (bool, Option
         }
 
         let name_low = proc_.name.to_ascii_lowercase();
+        if m.exclude_process_names
+            .iter()
+            .any(|ex| ex.trim().eq_ignore_ascii_case(&name_low))
+        {
+            continue;
+        }
         for target in &m.process_names {
             let t_low = target.trim().to_ascii_lowercase();
             if !t_low.is_empty() && name_low == t_low {
@@ -365,7 +406,7 @@ fn check_rule_raw_match(rule: &PriorityRule, ctx: &EvalContext) -> (bool, Option
             }
         }
 
-        if !proc_.exe_path.is_empty() {
+        if !proc_.exe_path.is_empty() && !is_builtin_non_game_utility(&name_low) {
             let path_norm = proc_.exe_path.replace('/', "\\");
             for (pat, matcher) in &globs {
                 if matcher.is_match(&path_norm) {
@@ -1085,5 +1126,87 @@ mod tests {
         assert_eq!(night.resolved_action.rgb_switch, Some(false));
         assert_eq!(night.resolved_action.lcd_switch, Some(false));
         assert_eq!(night.resolved_action.rgb_effect, Some(game_eff));
+    }
+
+    #[test]
+    fn path_glob_skips_wallpaper_engine_and_excluded_processes() {
+        let mut cfg = AppConfig::default();
+        cfg.rules = vec![PriorityRule {
+            id: "game-lib".into(),
+            name: "Game Library".into(),
+            enabled: true,
+            priority: 500,
+            combine_mode: RuleCombineMode::Exclusive,
+            matchers: RuleMatcher {
+                path_globs: vec![r"D:\Steam\steamapps\common\**".into()],
+                exclude_process_names: vec!["myhelper.exe".into()],
+                scope: MatchScope::Running,
+                power: PowerCondition::AcOnly,
+                ..Default::default()
+            },
+            action: ProfileAction {
+                cooling: Some(CoolingAction::Gear(3)),
+                ..Default::default()
+            },
+            enter_delay_secs: 0,
+            exit_hold_secs: 0,
+        }];
+
+        let mut engine = RuleEngine::new();
+        let power = PowerStatus {
+            on_ac: true,
+            battery_pct: Some(100),
+        };
+
+        // Wallpaper Engine inside Steam folder must NOT trigger Gear 3
+        let wp_ctx = EvalContext {
+            processes: vec![mk_proc(
+                "wallpaper64.exe",
+                r"D:\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe",
+                false,
+                false,
+            )],
+            power: power.clone(),
+            cpu_temp_c: Some(45.0),
+            gpu_temp_c: Some(40.0),
+            hour: 18,
+            minute: 0,
+        };
+        assert_eq!(engine.evaluate(&wp_ctx, &cfg, 0).winning_rule_id, None);
+
+        // Explicitly excluded process must NOT trigger Gear 3
+        let ex_ctx = EvalContext {
+            processes: vec![mk_proc(
+                "MyHelper.exe",
+                r"D:\Steam\steamapps\common\SomeTool\MyHelper.exe",
+                false,
+                false,
+            )],
+            power: power.clone(),
+            cpu_temp_c: Some(45.0),
+            gpu_temp_c: Some(40.0),
+            hour: 18,
+            minute: 0,
+        };
+        assert_eq!(engine.evaluate(&ex_ctx, &cfg, 1000).winning_rule_id, None);
+
+        // Actual game inside Steam folder DOES trigger Gear 3
+        let game_ctx = EvalContext {
+            processes: vec![mk_proc(
+                "Cyberpunk2077.exe",
+                r"D:\Steam\steamapps\common\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe",
+                false,
+                false,
+            )],
+            power,
+            cpu_temp_c: Some(72.0),
+            gpu_temp_c: Some(74.0),
+            hour: 18,
+            minute: 0,
+        };
+        assert_eq!(
+            engine.evaluate(&game_ctx, &cfg, 2000).winning_rule_id.as_deref(),
+            Some("game-lib")
+        );
     }
 }

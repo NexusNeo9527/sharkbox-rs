@@ -306,6 +306,90 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
   const acFallbackActive = usingFallback && onAc;
   const batFallbackActive = usingFallback && !onAc;
 
+  const nightRule = config.rules.find((r) => r.id === "preset-night-quiet");
+  const nightTrace = traceMap.get("preset-night-quiet");
+  const [nightCapInput, setNightCapInput] = useState(
+    String(nightRule?.action.max_rpm_cap ?? 1600),
+  );
+  const [acFixedInput, setAcFixedInput] = useState(
+    String(
+      config.ac_default.cooling?.kind === "FixedRpm"
+        ? config.ac_default.cooling.value
+        : 2134,
+    ),
+  );
+  const [batFixedInput, setBatFixedInput] = useState(
+    String(
+      config.battery_default.cooling?.kind === "FixedRpm"
+        ? config.battery_default.cooling.value
+        : 1200,
+    ),
+  );
+
+  useEffect(() => {
+    setNightCapInput(String(nightRule?.action.max_rpm_cap ?? 1600));
+  }, [nightRule?.action.max_rpm_cap]);
+
+  useEffect(() => {
+    if (config.ac_default.cooling?.kind === "FixedRpm") {
+      setAcFixedInput(String(config.ac_default.cooling.value));
+    }
+  }, [config.ac_default.cooling]);
+
+  useEffect(() => {
+    if (config.battery_default.cooling?.kind === "FixedRpm") {
+      setBatFixedInput(String(config.battery_default.cooling.value));
+    }
+  }, [config.battery_default.cooling]);
+  const nightTw = nightRule?.matchers.time_window ?? {
+    start_hour: 23,
+    start_minute: 0,
+    end_hour: 7,
+    end_minute: 0,
+  };
+  const fmtHHMM = (h: number, m: number) =>
+    `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  const parseHHMM = (s: string, fallbackH: number, fallbackM: number): [number, number] => {
+    const parts = s.split(":");
+    if (parts.length !== 2) return [fallbackH, fallbackM];
+    const h = Math.min(23, Math.max(0, Number(parts[0]) || 0));
+    const m = Math.min(59, Math.max(0, Number(parts[1]) || 0));
+    return [h, m];
+  };
+  const updateNightRule = async (patch: (r: PriorityRule) => PriorityRule) => {
+    const base: PriorityRule = nightRule ?? {
+      id: "preset-night-quiet",
+      name: "夜间静音上限约束",
+      enabled: false,
+      priority: 900,
+      combine_mode: "OverlayConstraint",
+      matchers: {
+        process_names: [],
+        path_globs: [],
+        window_title_contains: [],
+        scope: "Running",
+        power: "Any",
+        time_window: { start_hour: 23, start_minute: 0, end_hour: 7, end_minute: 0 },
+        min_temp_c: null,
+      },
+      action: {
+        cooling: null,
+        max_rpm_cap: 1600,
+        rgb_switch: false,
+        rgb_effect: null,
+        lcd_switch: null,
+      },
+      enter_delay_secs: 0,
+      exit_hold_secs: 0,
+    };
+    const next = patch(base);
+    const exists = config.rules.some((r) => r.id === "preset-night-quiet");
+    const nextRules = exists
+      ? config.rules.map((r) => (r.id === "preset-night-quiet" ? next : r))
+      : [...config.rules, next];
+    await saveRules(nextRules);
+  };
+
   const handleToggle = async (ruleId: string) => {
     await saveRules(
       config.rules.map((r) => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r)),
@@ -566,12 +650,16 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                         min={status.device.capabilities?.min_rpm ?? 800}
                         max={status.device.capabilities?.max_rpm ?? 4000}
                         step={50}
-                        value={currentRpm}
-                        onChange={async (e) => {
-                          const v = Math.max(
-                            0,
-                            Math.min(5000, Number(e.target.value) || 0),
-                          );
+                        value={item.key === "ac_default" ? acFixedInput : batFixedInput}
+                        onChange={(e) => {
+                          if (item.key === "ac_default") setAcFixedInput(e.target.value);
+                          else setBatFixedInput(e.target.value);
+                        }}
+                        onBlur={async () => {
+                          const raw = item.key === "ac_default" ? acFixedInput : batFixedInput;
+                          const v = Math.max(0, Math.min(5000, Number(raw) || currentRpm));
+                          if (item.key === "ac_default") setAcFixedInput(String(v));
+                          else setBatFixedInput(String(v));
                           await onSaveConfig({
                             ...config,
                             [item.key]: {
@@ -579,6 +667,9 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                               cooling: { kind: "FixedRpm", value: v },
                             },
                           });
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
                         }}
                         className="sb-input sb-mono !w-[86px] !h-9 text-right"
                       />
@@ -589,6 +680,183 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* Night Quiet Schedule Quick Card */}
+      <section className="sb-surface p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <h2 className="text-[13px] font-semibold">
+                {t(lang, "夜间静音定时（叠加限速）", "Night Quiet Schedule (Overlay Cap)")}
+              </h2>
+              {nightTrace?.applied_as_overlay && (
+                <span
+                  className="text-[10px] font-medium px-1.5 h-5 inline-flex items-center rounded"
+                  style={{
+                    backgroundColor: "var(--sb-warn-soft)",
+                    color: "var(--sb-warn)",
+                    border: "1px solid var(--sb-warn-border)",
+                  }}
+                >
+                  {t(lang, "当前限速生效", "Cap Active")}
+                </span>
+              )}
+            </div>
+            <p className="text-[11.5px] sb-muted">
+              {t(
+                lang,
+                "到达指定时间段（支持跨午夜）后自动限制最高转速并可选关闭灯效，避免打游戏吵到他人。",
+                "Caps maximum RPM and optionally turns off RGB during quiet hours (supports midnight wrap).",
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] sb-muted">
+              {nightRule?.enabled ? t(lang, "已开启", "Enabled") : t(lang, "已关闭", "Disabled")}
+            </span>
+            <Switch
+              checked={nightRule?.enabled ?? false}
+              label={t(lang, "夜间静音定时开关", "Toggle night quiet schedule")}
+              onChange={(checked) => void updateNightRule((r) => ({ ...r, enabled: checked }))}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12px]">
+          <div className="sb-inset p-3 space-y-1.5">
+            <span className="text-[11px] sb-text-2 block">
+              {t(lang, "时间段（跨午夜自动识别）", "Quiet Hours")}
+            </span>
+            <div className="flex items-center gap-2 sb-mono">
+              <input
+                type="time"
+                value={fmtHHMM(nightTw.start_hour, nightTw.start_minute)}
+                onChange={(e) => {
+                  const [sh, sm] = parseHHMM(e.target.value, nightTw.start_hour, nightTw.start_minute);
+                  void updateNightRule((r) => ({
+                    ...r,
+                    matchers: {
+                      ...r.matchers,
+                      time_window: { ...nightTw, start_hour: sh, start_minute: sm },
+                    },
+                  }));
+                }}
+                className="sb-input !h-8 flex-1 min-w-0 !text-[12px]"
+              />
+              <span className="sb-muted">–</span>
+              <input
+                type="time"
+                value={fmtHHMM(nightTw.end_hour, nightTw.end_minute)}
+                onChange={(e) => {
+                  const [eh, em] = parseHHMM(e.target.value, nightTw.end_hour, nightTw.end_minute);
+                  void updateNightRule((r) => ({
+                    ...r,
+                    matchers: {
+                      ...r.matchers,
+                      time_window: { ...nightTw, end_hour: eh, end_minute: em },
+                    },
+                  }));
+                }}
+                className="sb-input !h-8 flex-1 min-w-0 !text-[12px]"
+              />
+            </div>
+          </div>
+
+          <div className="sb-inset p-3 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] sb-text-2">
+                {t(lang, "最高转速上限", "Max RPM Cap")}
+              </span>
+              <div className="flex items-center gap-1">
+                {[1200, 1600, 1800, 2200].map((preset) => (
+                  <button
+                    key={preset}
+                    onClick={() =>
+                      void updateNightRule((r) => ({
+                        ...r,
+                        action: { ...r.action, max_rpm_cap: preset },
+                      }))
+                    }
+                    className="sb-mono text-[10px] px-1.5 h-5 rounded cursor-pointer"
+                    style={
+                      nightRule?.action.max_rpm_cap === preset
+                        ? {
+                            backgroundColor: "var(--sb-accent-soft)",
+                            color: "var(--sb-accent)",
+                            border: "1px solid var(--sb-accent-border)",
+                          }
+                        : {
+                            backgroundColor: "var(--sb-panel-2)",
+                            color: "var(--sb-muted)",
+                            border: "1px solid var(--sb-border)",
+                          }
+                    }
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={600}
+                max={4000}
+                step={50}
+                value={nightCapInput}
+                onChange={(e) => setNightCapInput(e.target.value)}
+                onBlur={() => {
+                  const val = Math.min(4000, Math.max(600, Number(nightCapInput) || 1600));
+                  setNightCapInput(String(val));
+                  void updateNightRule((r) => ({
+                    ...r,
+                    action: { ...r.action, max_rpm_cap: val },
+                  }));
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                }}
+                className="sb-input sb-mono !h-8 flex-1 text-right !text-[12px]"
+              />
+              <span className="text-[11px] sb-muted">RPM</span>
+            </div>
+          </div>
+
+          <div
+            className="sb-inset p-3 flex items-center justify-between gap-2 cursor-pointer"
+            onClick={() =>
+              void updateNightRule((r) => ({
+                ...r,
+                action: {
+                  ...r.action,
+                  rgb_switch: r.action.rgb_switch === false ? null : false,
+                },
+              }))
+            }
+          >
+            <div>
+              <span className="text-[12px] block">
+                {t(lang, "夜间自动关闭 RGB 灯效", "Auto turn off RGB at night")}
+              </span>
+              <span className="text-[10.5px] sb-muted block mt-0.5">
+                {t(lang, "退出夜间时段后自动恢复", "Restores automatically afterwards")}
+              </span>
+            </div>
+            <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
+              <Switch
+                checked={nightRule?.action.rgb_switch === false}
+                label={t(lang, "夜间自动关闭灯效", "Turn off RGB at night")}
+                onChange={(checked) =>
+                  void updateNightRule((r) => ({
+                    ...r,
+                    action: { ...r.action, rgb_switch: checked ? false : null },
+                  }))
+                }
+              />
+            </div>
+          </div>
         </div>
       </section>
 

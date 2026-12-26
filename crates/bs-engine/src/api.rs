@@ -15,6 +15,7 @@ use crate::rules::{RuleEvaluationResult, SimulationInput};
 use crate::runtime::{
     EngineHandle, EngineStatus, LcdLayoutRequest, LcdWallpaperRequest, OverrideRequest,
 };
+use crate::thermal_history::ThermalHistoryResponse;
 
 pub fn build_router(handle: EngineHandle) -> Router {
     let cors = CorsLayer::new()
@@ -43,6 +44,9 @@ pub fn build_router(handle: EngineHandle) -> Router {
         .route("/api/device/lcd-wallpaper", post(post_lcd_wallpaper))
         .route("/api/update/check", get(get_update_check))
         .route("/api/diagnostics", get(get_diagnostics))
+        .route("/api/thermal/history", get(get_thermal_history))
+        .route("/api/thermal/session/toggle", post(post_toggle_session))
+        .route("/api/thermal/sessions/clear", post(post_clear_sessions))
         .route("/api/window/show", post(post_window_show))
         .route("/api/conflicts/stop", post(post_stop_conflicts))
         .layer(cors)
@@ -238,6 +242,36 @@ async fn get_update_check(
 
 async fn get_diagnostics(State(h): State<EngineHandle>) -> Json<Value> {
     Json(h.diagnostics_report().await)
+}
+
+#[derive(Deserialize)]
+struct ThermalHistoryQuery {
+    minutes: Option<u32>,
+}
+
+async fn get_thermal_history(
+    State(h): State<EngineHandle>,
+    Query(q): Query<ThermalHistoryQuery>,
+) -> Json<ThermalHistoryResponse> {
+    Json(h.thermal_history(q.minutes.unwrap_or(30)).await)
+}
+
+#[derive(Deserialize, Default)]
+struct ToggleSessionReq {
+    label: Option<String>,
+}
+
+async fn post_toggle_session(
+    State(h): State<EngineHandle>,
+    body: Option<Json<ToggleSessionReq>>,
+) -> Json<ThermalHistoryResponse> {
+    let label = body.and_then(|j| j.0.label);
+    Json(h.toggle_manual_session(label).await)
+}
+
+async fn post_clear_sessions(State(h): State<EngineHandle>) -> Json<Value> {
+    h.clear_thermal_sessions().await;
+    Json(json!({ "ok": true }))
 }
 
 async fn post_window_show(State(h): State<EngineHandle>) -> Json<Value> {

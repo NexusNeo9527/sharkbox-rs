@@ -223,6 +223,7 @@ export interface TimeWindow {
 
 export interface RuleMatcher {
   process_names: string[];
+  exclude_process_names?: string[];
   path_globs: string[];
   window_title_contains: string[];
   scope: MatchScope;
@@ -363,6 +364,9 @@ export interface GeneralSettings {
   start_minimized?: boolean;
   sleep_fan_off?: boolean;
   global_hotkeys_enabled?: boolean;
+  notify_on_rule_switch?: boolean;
+  notify_sound_enabled?: boolean;
+  show_mini_widget_on_startup?: boolean;
   lcd_push_enabled: boolean;
   lcd_push_interval_ms: number;
   lhm_url: string | null;
@@ -442,4 +446,37 @@ export interface OverrideRequest {
   action?: ProfileAction;
   mode?: "permanent" | "minutes" | "until_rule_change";
   minutes?: number;
+}
+
+export interface ThermalSample {
+  timestamp_ms: number;
+  cpu_temp_c: number | null;
+  gpu_temp_c: number | null;
+  rpm: number | null;
+  target_rpm: number | null;
+  active_rule: string;
+}
+
+export interface ThermalSessionReport {
+  id: string;
+  rule_name: string;
+  cooling_label: string;
+  manual: boolean;
+  started_ms: number;
+  ended_ms: number | null;
+  duration_secs: number;
+  sample_count: number;
+  avg_cpu_temp_c: number | null;
+  max_cpu_temp_c: number | null;
+  avg_gpu_temp_c: number | null;
+  max_gpu_temp_c: number | null;
+  avg_rpm: number | null;
+  max_rpm: number | null;
+  samples: ThermalSample[];
+}
+
+export interface ThermalHistoryResponse {
+  samples: ThermalSample[];
+  active_session: ThermalSessionReport | null;
+  sessions: ThermalSessionReport[];
 }

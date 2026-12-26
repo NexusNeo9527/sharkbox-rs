@@ -896,9 +896,7 @@ impl CoolerClient {
         let _ = self.query_firmware_version().await;
         tokio::time::sleep(Duration::from_millis(80)).await;
         let _ = self.query_cooling_config().await;
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let _ = self.sync_firmware_gears().await;
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
         let _ = self.query_cooling_source().await;
         tokio::time::sleep(Duration::from_millis(80)).await;
         let _ = self.query_rgb_switch().await;

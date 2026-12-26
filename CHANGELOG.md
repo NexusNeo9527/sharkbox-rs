@@ -5,10 +5,28 @@ All notable changes to **SharkBox RS** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-26
+
+### Added
+- **Desktop Mini Widget**: frameless always-on-top HUD (`264×118`) showing live CPU/GPU temperatures, RPM, and active mode with quick gear buttons and **mouse-wheel gear cycling**; toggleable from the top utility bar, tray menu, and startup preferences.
+- **Rule / gear switch notifications & optional chime**: floating toast on active rule or gear changes, plus optional subtle ascending/descending Web Audio chime with a Test button in System Settings.
+- **30-minute Thermal History & Game Session Reports**: rolling 1Hz CPU/GPU/RPM chart with hover crosshair, auto-recording during active game rules (>10s), manual benchmark recording, JSON export, and **side-by-side 2-session comparison** (ΔCPU / ΔGPU / ΔRPM).
+- **Night Quiet Schedule quick card** in **App Rules**: one-click toggle, midnight-crossing quiet hours picker, RPM cap presets & custom input, and optional automatic RGB-off.
+
+### Fixed
+- **BRB02 BLE detection fix**: allow coolers that expose an auxiliary `0x1812` GATT service alongside `0xAE30` to be discovered and connected normally.
+- **Game library rule false positives**: automatically ignore common background utilities/launchers residing inside game folders (e.g. `wallpaper64.exe`, `steam.exe`, `wegame.exe`) during `path_globs` matching, and added `exclude_process_names` support.
+- **Official gear defaults vs firmware readback**: keep verified brand default gear RPMs (`1200 / 2134 / 3067 / 3534`) clean on connect instead of letting dynamic curve writes pollute them; `0x26` firmware sync is now on-demand in the Gear Editor.
+- **Centered startup window**: main window always opens centered across DPI scaling and silent-startup restores.
+- **UI polish**: keep the top-bar Mini Widget toggle state synchronized when closed via `×` or tray; commit numeric RPM inputs on blur/Enter instead of mid-keystroke; anchor RPM history area polygons at first/last valid sample.
+
+### Changed
+- Removed unnecessary peripheral-blocking phrasing from UI and READMEs.
+
 ## [0.2.3] - 2026-12-26
 
 ### Added
-- **Multi-brand cooler driver architecture & strict cooler-only discovery**: built-in support for Black Shark (`BRB02` / `BRB03`) and generic JieLi `AE30` Bluetooth coolers, strictly filtering out mice, keyboards, gamepads, headsets, and speakers across both USB HID and BLE. Unrecognized smart coolers are listed as candidates with a one-click **Copy Device Fingerprint** button.
+- **Multi-brand cooler driver architecture & discovery**: built-in support for Black Shark (`BRB02` / `BRB03`) and generic JieLi `AE30` Bluetooth coolers across USB HID and BLE. Unrecognized smart coolers are listed as candidates with a one-click **Copy Device Fingerprint** button.
 - **Official firmware gear sync (`0x26`) & per-brand customizable gear presets**: automatically reads factory fixed-gear RPMs from supported coolers on connect (with one-click **Sync Firmware**), provides tailored brand default tables (Black Shark, Flydigi, Razer, RedMagic, Llano, IETS, MEMO, Generic JieLi) with universal fallback, and lets users customize each gear's RPM independently per device/model in both Overview and Fan Curves.
 - **Global Default Policy selector** at the top of **App Rules** so users can lock AC/Battery fallback directly to a fixed gear (e.g. Gear 2 `2134 RPM`), curve, custom RPM, or Fan Off.
 - **Inline running-process & game-library pickers** inside the Rule Editor modal, with multi-select toggles, removable process chips, and clean `Escape` layering.
@@ -75,6 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RGB lighting controls, LCD power toggle, periodic telemetry push (`0x07 IssueSystemInfo`), system tray integration, and local Axum REST API (`127.0.0.1:28920`).
 - Bilingual UI (`zh-CN` / `en-US`) with Dark & Light themes.
 
+[0.2.4]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.4
 [0.2.3]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.3
 [0.2.2]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.2
 [0.2.1]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.1

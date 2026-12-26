@@ -4,7 +4,7 @@
 
 <h1>SharkBox RS</h1>
 
-<p><strong>Lightweight, zero-service open-source control center for smart laptop coolers</strong><br />Multi-brand cooler discovery (mice/keyboards/headsets blocked), official gear sync & customization, draggable fan curves, per-app auto rules, RGB audio sync & custom LCD wallpapers</p>
+<p><strong>Lightweight, zero-service open-source control center for smart laptop coolers</strong><br />Multi-brand cooler discovery, official gear sync & customization, draggable fan curves, per-app auto rules, RGB audio sync & custom LCD wallpapers</p>
 
 <p>
   <a href="https://github.com/NexusNeo9527/sharkbox-rs/releases/latest"><img src="https://img.shields.io/github/v/release/NexusNeo9527/sharkbox-rs?style=flat-square&color=12b886&label=Release" alt="Latest Release" /></a>
@@ -68,7 +68,7 @@ Grab the latest build from [**GitHub Releases**](https://github.com/NexusNeo9527
 | Architecture | 32-bit UI + 64-bit BLE proxy + .NET helpers | Native 64-bit app |
 | Background Services | 3 Windows services | **0 extra services** (single-instance tray app) |
 | Temperature Telemetry | Periodic `powershell.exe` polling | Native `NVML` / `Lenovo WMI` / `HWiNFO64` / `ACPI` |
-| Cooler Compatibility | Black Shark only | Multi-brand cooler discovery (non-coolers strictly blocked) |
+| Cooler Compatibility | Black Shark only | Multi-brand cooler discovery |
 | Gear RPMs | Fixed | Live firmware sync + per-brand presets + user customization |
 | Cooling Control | Fixed presets | Draggable curves with hysteresis & ramp limits |
 | Per-App Automation | None | Global AC/Battery defaults + rule engine + inline pickers |
@@ -78,8 +78,8 @@ Grab the latest build from [**GitHub Releases**](https://github.com/NexusNeo9527
 
 ## Features
 
-### Multi-Brand Cooler Discovery (Coolers Only)
-- **Strict peripheral filtering**: Blocks standard HID pages and keywords so mice, keyboards, gamepads, headsets, and speakers never appear.
+### Multi-Brand Cooler Discovery
+- **Focused cooler discovery**: Automatically discovers connected USB HID and Bluetooth smart coolers without cluttering the list.
 - **Extensible driver support**: Built-in support for Black Shark (`BRB02` / `BRB03`) and generic JieLi `AE30` Bluetooth coolers. Unrecognized smart coolers are listed as candidates with a one-click **Copy Device Fingerprint** button for reporting.
 - **Seamless USB / BLE hot-switching**: Automatically switches between wired USB and Bluetooth when you plug or unplug the cable, and remembers your preferred cooler.
 - **Capability-adaptive UI**: Tachometer scale, gear buttons, and RGB/LCD sections automatically adapt to the connected cooler's capabilities.
@@ -92,14 +92,18 @@ Grab the latest build from [**GitHub Releases**](https://github.com/NexusNeo9527
 ### Smart Cooling & App Rules
 - **Global Default Policy (AC / Battery)**: Directly lock everyday fallback to fixed Gear 2 (or any gear, curve, custom RPM, or Fan Off) right at the top of **App Rules**.
 - **Draggable Fan Curves**: Drag control nodes with `CPU`, `GPU`, max, or weighted blend sensors, hysteresis, and asymmetric ramp-rate limiting.
-- **Process-Aware Auto Rules**: Pick running apps or game library folders right inside the rule editor, with `Running`, `Foreground`, and `Fullscreen` scopes, delays, cooldown hold, and per-rule RGB triggers.
+- **Process-Aware Auto Rules**: Pick running apps or game library folders right inside the rule editor (background utilities like Wallpaper Engine are automatically skipped), with `Running`, `Foreground`, and `Fullscreen` scopes, delays, cooldown hold, and per-rule RGB triggers.
+- **Night Quiet Schedule Card**: One-click midnight-crossing RPM cap and optional auto RGB-off right inside **App Rules**.
+- **Thermal History & Session Reports**: 30-minute rolling CPU/GPU/RPM chart with auto/manual game session recording and side-by-side comparison (ΔCPU / ΔGPU / ΔRPM).
 
 ### RGB Lighting, Audio Sync & LCD Display
 - **RGB & Audio Sync**: 7 lighting modes, custom colors, brightness/speed controls, BRB03 decorative/gear lighting, and live system audio spectrum sync.
 - **LCD Layouts & Wallpapers**: Customizable screen layout templates and a built-in `428×142` wallpaper cropper & uploader.
 
 ### Everyday Polish
-- **Single-instance guard**: Re-launching the app brings the existing window to the front instead of spawning duplicates.
+- **Desktop Mini Widget**: Always-on-top compact HUD with live temps, RPM, quick gear buttons, and mouse-wheel cycling.
+- **Switch Toast & Optional Chime**: Subtle notification and optional ascending/descending sound when active rules or gears change.
+- **Centered startup & single-instance guard**: Always opens centered on screen and reuses the existing window instead of spawning duplicates.
 - **Global hotkeys**: `Ctrl+Alt+0` (Auto) and `Ctrl+Alt+1~4` (Gears 1–4), toggleable in Settings.
 - **Sleep / resume support**: Optional fan-off on suspend and instant reconnect on wake.
 - **Silent startup & one-click elevation**: Optional minimized logon startup and one-click **Restart as Administrator** for native CPU temperature reading.

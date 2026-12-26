@@ -8,7 +8,7 @@ use std::time::Duration;
 use bs_engine::{
     serve_local_api, AppConfig, CoolingAction, EngineHandle, EngineStatus, LcdLayoutRequest,
     LcdWallpaperRequest, OverrideRequest, ProfileAction, RuleEvaluationResult, SimulationInput,
-    UpdateCheckResult,
+    ThermalHistoryResponse, UpdateCheckResult,
 };
 use bs_protocol::{DecorativeLightConfig, GearLightConfig, RgbEffectConfig};
 use bs_telemetry::{HardwareSpecs, RunningProcess};
@@ -311,6 +311,83 @@ async fn connect_device(
     Ok(OkResponse { ok: true })
 }
 
+fn position_mini_widget(w: &tauri::WebviewWindow) {
+    if let Ok(Some(mon)) = w.current_monitor().or_else(|_| w.primary_monitor()) {
+        let size = mon.size();
+        let pos = mon.position();
+        let scale = mon.scale_factor();
+        let ww = (264.0 * scale) as i32;
+        let wh = (118.0 * scale) as i32;
+        let margin_r = (20.0 * scale) as i32;
+        let margin_b = (64.0 * scale) as i32;
+        let x = pos.x + (size.width as i32 - ww - margin_r).max(0);
+        let y = pos.y + (size.height as i32 - wh - margin_b).max(0);
+        let _ = w.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    }
+}
+
+#[tauri::command]
+async fn get_thermal_history(
+    engine: State<'_, EngineHandle>,
+    minutes: Option<u32>,
+) -> Result<ThermalHistoryResponse, String> {
+    Ok(engine.thermal_history(minutes.unwrap_or(30)).await)
+}
+
+#[tauri::command]
+async fn toggle_manual_session(
+    engine: State<'_, EngineHandle>,
+    label: Option<String>,
+) -> Result<ThermalHistoryResponse, String> {
+    Ok(engine.toggle_manual_session(label).await)
+}
+
+#[tauri::command]
+async fn clear_thermal_sessions(engine: State<'_, EngineHandle>) -> Result<OkResponse, String> {
+    engine.clear_thermal_sessions().await;
+    Ok(OkResponse { ok: true })
+}
+
+#[tauri::command]
+async fn toggle_mini_widget(
+    app: tauri::AppHandle,
+    visible: Option<bool>,
+) -> Result<bool, String> {
+    let w = app
+        .get_webview_window("widget")
+        .ok_or_else(|| "mini widget window not found".to_string())?;
+    let cur = w.is_visible().unwrap_or(false);
+    let next = visible.unwrap_or(!cur);
+    if next {
+        if !cur {
+            position_mini_widget(&w);
+        }
+        let _ = w.show();
+        let _ = w.set_always_on_top(true);
+    } else {
+        let _ = w.hide();
+    }
+    Ok(next)
+}
+
+#[tauri::command]
+async fn is_mini_widget_visible(app: tauri::AppHandle) -> Result<bool, String> {
+    Ok(app
+        .get_webview_window("widget")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false))
+}
+
+#[tauri::command]
+async fn show_main_window(app: tauri::AppHandle) -> Result<OkResponse, String> {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    Ok(OkResponse { ok: true })
+}
+
 #[tauri::command]
 async fn sync_device_gears(engine: State<'_, EngineHandle>) -> Result<Vec<GearPreset>, String> {
     engine.sync_device_gears().await
@@ -507,15 +584,27 @@ fn main() {
     let engine_show = engine.clone();
     let engine_events = engine.clone();
     let engine_close = engine.clone();
+    let engine_widget_init = engine.clone();
 
     tauri::Builder::default()
         .manage(instance_guard)
         .manage(engine)
         .setup(move |app| {
-            // Respect --minimized on silent startup.
-            if start_minimized {
-                if let Some(w) = app.get_webview_window("main") {
+            let show_widget_init = tauri::async_runtime::block_on(async {
+                engine_widget_init.get_config().await.general.show_mini_widget_on_startup
+            });
+            // Always center main window on startup (and before first restore from --minimized).
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.center();
+                if start_minimized {
                     let _ = w.hide();
+                }
+            }
+            if show_widget_init {
+                if let Some(wg) = app.get_webview_window("widget") {
+                    position_mini_widget(&wg);
+                    let _ = wg.show();
+                    let _ = wg.set_always_on_top(true);
                 }
             }
 
@@ -545,6 +634,7 @@ fn main() {
 
             // System tray menu
             let show_i = MenuItem::with_id(app, "show", "显示主界面", true, None::<&str>)?;
+            let widget_i = MenuItem::with_id(app, "widget", "显示/隐藏悬浮窗", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let auto_i = MenuItem::with_id(app, "auto", "自动规则模式", true, None::<&str>)?;
             let g1_i = MenuItem::with_id(app, "gear1", "1档 低噪 (1200 RPM)", true, None::<&str>)?;
@@ -555,7 +645,7 @@ fn main() {
             let quit_i = MenuItem::with_id(app, "quit", "退出 SharkBox RS", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&show_i, &sep1, &auto_i, &g1_i, &g2_i, &g3_i, &g4_i, &sep2, &quit_i],
+                &[&show_i, &widget_i, &sep1, &auto_i, &g1_i, &g2_i, &g3_i, &g4_i, &sep2, &quit_i],
             )?;
 
             let mut tray_builder = TrayIconBuilder::new()
@@ -567,6 +657,17 @@ fn main() {
                             let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
+                        }
+                    }
+                    "widget" => {
+                        if let Some(wg) = app.get_webview_window("widget") {
+                            if wg.is_visible().unwrap_or(false) {
+                                let _ = wg.hide();
+                            } else {
+                                position_mini_widget(&wg);
+                                let _ = wg.show();
+                                let _ = wg.set_always_on_top(true);
+                            }
                         }
                     }
                     "auto" => quick_gear_override(&engine_tray, None),
@@ -635,12 +736,19 @@ fn main() {
         })
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "widget" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
                 let close_to_tray = tauri::async_runtime::block_on(async {
                     engine_close.get_config().await.general.close_to_tray
                 });
                 if close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    window.app_handle().exit(0);
                 }
             }
         })
@@ -667,6 +775,12 @@ fn main() {
             upload_lcd_wallpaper,
             check_for_updates,
             get_diagnostics,
+            get_thermal_history,
+            toggle_manual_session,
+            clear_thermal_sessions,
+            toggle_mini_widget,
+            is_mini_widget_visible,
+            show_main_window,
             open_external_url,
             restart_as_admin,
         ])

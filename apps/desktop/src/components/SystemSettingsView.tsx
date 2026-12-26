@@ -24,6 +24,7 @@ import type {
   UpdateCheckResult,
 } from "../lib/types";
 import { api, isTauri } from "../lib/api";
+import { playSwitchChime } from "../lib/chime";
 import { t } from "../lib/i18n";
 import { SelectField, Switch } from "./ui";
 
@@ -343,16 +344,6 @@ export const SystemSettingsView: React.FC<Props> = ({
             <span className="text-[11px] font-medium sb-muted">
               {t(lang, "多品牌散热器连接与设备探测", "Multi-Brand Cooler Discovery")}
             </span>
-            <span
-              className="text-[10px] px-1.5 h-5 inline-flex items-center rounded shrink-0"
-              style={{
-                backgroundColor: "var(--sb-accent-soft)",
-                color: "var(--sb-accent)",
-                border: "1px solid var(--sb-accent-border)",
-              }}
-            >
-              {t(lang, "仅识别散热器（已屏蔽键鼠/耳机）", "Coolers Only (HID/Audio Blocked)")}
-            </span>
           </div>
           <button
             onClick={handleScanCoolers}
@@ -555,8 +546,8 @@ export const SystemSettingsView: React.FC<Props> = ({
               {scanHasRun
                 ? t(
                     lang,
-                    "未发现新的智能散热器。已自动屏蔽所有鼠标、键盘、手柄与耳机。说明：仅通过 5V USB 供电、无数据芯片或蓝牙功能的普通散热底座不会被 Windows 系统识别。",
-                    "No smart coolers discovered. Mice, keyboards, gamepads, and headsets are strictly filtered out. Note: USB power-only cooling pads without data or Bluetooth chips cannot be detected by Windows.",
+                    "未发现新的智能散热器。说明：仅通过 5V USB 供电、无数据芯片或蓝牙功能的普通散热底座不会被 Windows 系统识别。",
+                    "No smart coolers discovered. Note: USB power-only cooling pads without data or Bluetooth chips cannot be detected by Windows.",
                   )
                 : t(
                     lang,
@@ -891,6 +882,122 @@ export const SystemSettingsView: React.FC<Props> = ({
               />
             </div>
           </div>
+
+          <div
+            className="sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer"
+            onClick={() =>
+              setDraft({
+                ...draft,
+                general: {
+                  ...draft.general,
+                  notify_on_rule_switch: !(draft.general.notify_on_rule_switch ?? true),
+                },
+              })
+            }
+          >
+            <div className="min-w-0">
+              <span className="text-[12.5px] block">
+                {t(lang, "规则命中 / 切档弹窗提醒", "Show toast on rule / gear switch")}
+              </span>
+              <span className="text-[11px] sb-muted block mt-0.5">
+                {t(lang, "自动切入游戏或手动切档时弹出轻量提示", "Display a subtle notification when active profile changes")}
+              </span>
+            </div>
+            <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
+              <Switch
+                checked={draft.general.notify_on_rule_switch ?? true}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    general: { ...draft.general, notify_on_rule_switch: checked },
+                  })
+                }
+                label={t(lang, "规则命中弹窗提醒", "Rule switch toast")}
+              />
+            </div>
+          </div>
+
+          <div
+            className="sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer"
+            onClick={() =>
+              setDraft({
+                ...draft,
+                general: {
+                  ...draft.general,
+                  notify_sound_enabled: !(draft.general.notify_sound_enabled ?? false),
+                },
+              })
+            }
+          >
+            <div className="min-w-0">
+              <span className="text-[12.5px] block">
+                {t(lang, "切档轻柔提示音", "Play soft chime on gear switch")}
+              </span>
+              <span className="text-[11px] sb-muted block mt-0.5">
+                {t(lang, "升档上扬、降档下降，辅助确认状态变化", "Ascending tone on ramp up, descending on ramp down")}
+              </span>
+            </div>
+            <div onClick={(e) => e.stopPropagation()} className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => playSwitchChime("up")}
+                className="sb-btn-secondary !h-6 !px-2 text-[10.5px]"
+              >
+                {t(lang, "试听", "Test")}
+              </button>
+              <Switch
+                checked={draft.general.notify_sound_enabled ?? false}
+                onChange={(checked) =>
+                  setDraft({
+                    ...draft,
+                    general: { ...draft.general, notify_sound_enabled: checked },
+                  })
+                }
+                label={t(lang, "切档轻柔提示音", "Switch sound chime")}
+              />
+            </div>
+          </div>
+
+          {isTauri() && (
+            <div
+              className="sb-inset px-3.5 py-2.5 md:col-span-2 flex flex-wrap items-center justify-between gap-3 cursor-pointer"
+              onClick={() =>
+                setDraft({
+                  ...draft,
+                  general: {
+                    ...draft.general,
+                    show_mini_widget_on_startup: !(draft.general.show_mini_widget_on_startup ?? false),
+                  },
+                })
+              }
+            >
+              <div className="min-w-0">
+                <span className="text-[12.5px] block">
+                  {t(lang, "启动时自动显示桌面悬浮迷你窗", "Show floating mini widget on startup")}
+                </span>
+                <span className="text-[11px] sb-muted block mt-0.5">
+                  {t(lang, "置顶小窗口实时显示 CPU/GPU 温度与转速，支持滚轮切档", "Always-on-top compact HUD with mouse-wheel gear switching")}
+                </span>
+              </div>
+              <div onClick={(e) => e.stopPropagation()} className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => void api.toggleMiniWidget()}
+                  className="sb-btn-secondary !h-7 !px-2.5 text-[11px]"
+                >
+                  {t(lang, "立即打开 / 隐藏", "Toggle Now")}
+                </button>
+                <Switch
+                  checked={draft.general.show_mini_widget_on_startup ?? false}
+                  onChange={(checked) =>
+                    setDraft({
+                      ...draft,
+                      general: { ...draft.general, show_mini_widget_on_startup: checked },
+                    })
+                  }
+                  label={t(lang, "启动时显示悬浮窗", "Show widget on startup")}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="sb-inset px-3.5 py-2.5 md:col-span-2 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">

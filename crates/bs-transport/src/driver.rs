@@ -381,10 +381,13 @@ pub fn is_cooler_candidate_usb(
 }
 
 pub fn is_cooler_candidate_ble(name: &str, service_uuids: &[String]) -> bool {
-    if service_uuids.iter().any(|u| is_blocked_ble_service(u)) {
+    if has_non_cooler_keyword(name) {
         return false;
     }
-    if has_non_cooler_keyword(name) {
+    if has_ae30_service(service_uuids) && has_cooler_keyword(name) {
+        return true;
+    }
+    if service_uuids.iter().any(|u| is_blocked_ble_service(u)) {
         return false;
     }
     has_cooler_keyword(name)
@@ -448,9 +451,6 @@ impl CoolerDriver for BlackSharkDriver {
     }
 
     fn match_ble(&self, dev: &BleDeviceInfo) -> Option<(CoolerModel, DeviceCapabilities)> {
-        if dev.service_uuids.iter().any(|u| is_blocked_ble_service(u)) {
-            return None;
-        }
         if has_non_cooler_keyword(&dev.name) || !is_blackshark_ble_name(&dev.name) {
             return None;
         }
@@ -481,9 +481,6 @@ impl CoolerDriver for JieLiGenericCoolerDriver {
     }
 
     fn match_ble(&self, dev: &BleDeviceInfo) -> Option<(CoolerModel, DeviceCapabilities)> {
-        if dev.service_uuids.iter().any(|u| is_blocked_ble_service(u)) {
-            return None;
-        }
         if has_non_cooler_keyword(&dev.name) || !has_cooler_keyword(&dev.name) {
             return None;
         }
@@ -794,5 +791,27 @@ mod tests {
             "flydigi:Unknown"
         );
         assert_eq!(gear_profile_key(None, None, CoolerModel::Unknown), "default");
+    }
+
+    #[test]
+    fn blackshark_with_auxiliary_hid_service_still_matches() {
+        let reg = DriverRegistry::default();
+        let hid_uuid = "00001812-0000-1000-8000-00805f9b34fb";
+
+        let brb02 = mk_ble("BS BRB02 Cooler Pro", &[hid_uuid, SERVICE_UUID_AE30]);
+        let (desc, model, _) = reg.match_ble(&brb02).expect("BRB02 with auxiliary 0x1812 should match");
+        assert_eq!(desc.id, "blackshark-a5");
+        assert_eq!(model, CoolerModel::Brb02);
+        assert!(is_cooler_candidate_ble(&brb02.name, &brb02.service_uuids));
+
+        let generic = mk_ble("IcePro Cooler", &[hid_uuid, SERVICE_UUID_AE30]);
+        let (desc_g, model_g, _) = reg.match_ble(&generic).expect("generic AE30 cooler with 0x1812 should match");
+        assert_eq!(desc_g.id, "jieli-ae30-generic");
+        assert_eq!(model_g, CoolerModel::GenericJieLi);
+        assert!(is_cooler_candidate_ble(&generic.name, &generic.service_uuids));
+
+        let mouse = mk_ble("Logitech Mouse", &[hid_uuid]);
+        assert!(reg.match_ble(&mouse).is_none());
+        assert!(!is_cooler_candidate_ble(&mouse.name, &mouse.service_uuids));
     }
 }

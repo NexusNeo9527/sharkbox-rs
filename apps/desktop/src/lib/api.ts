@@ -16,6 +16,7 @@ import type {
   RunningProcess,
   SimulationInput,
   StopResult,
+  ThermalHistoryResponse,
   UpdateCheckResult,
 } from "./types";
 
@@ -161,6 +162,35 @@ export const api = {
 
   getDiagnostics: (): Promise<Record<string, unknown>> =>
     isTauri() ? invoke("get_diagnostics") : httpJson("/diagnostics"),
+
+  getThermalHistory: (minutes = 30): Promise<ThermalHistoryResponse> =>
+    isTauri()
+      ? invoke("get_thermal_history", { minutes })
+      : httpJson(`/thermal/history?minutes=${minutes}`),
+
+  toggleManualSession: (label?: string): Promise<ThermalHistoryResponse> =>
+    isTauri()
+      ? invoke("toggle_manual_session", { label: label ?? null })
+      : httpJson("/thermal/session/toggle", {
+          method: "POST",
+          body: JSON.stringify({ label: label ?? null }),
+        }),
+
+  clearThermalSessions: (): Promise<{ ok: boolean }> =>
+    isTauri()
+      ? invoke("clear_thermal_sessions")
+      : httpJson("/thermal/sessions/clear", { method: "POST" }),
+
+  toggleMiniWidget: (visible?: boolean): Promise<boolean> =>
+    isTauri()
+      ? invoke("toggle_mini_widget", { visible: visible ?? null })
+      : Promise.resolve(false),
+
+  isMiniWidgetVisible: (): Promise<boolean> =>
+    isTauri() ? invoke("is_mini_widget_visible") : Promise.resolve(false),
+
+  showMainWindow: (): Promise<{ ok: boolean }> =>
+    isTauri() ? invoke("show_main_window") : Promise.resolve({ ok: true }),
 
   openExternalUrl: async (url: string): Promise<void> => {
     if (isTauri()) {

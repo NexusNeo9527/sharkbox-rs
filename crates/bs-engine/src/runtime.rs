@@ -42,6 +42,7 @@ use crate::rules::{
     CoolingAction, EvalContext, OverrideMode, ProfileAction, RuleEngine, RuleEvaluationResult,
     SimulationInput, SwitchEvent,
 };
+use crate::thermal_history::{ThermalHistoryResponse, ThermalSample, ThermalTracker};
 use crate::updater::{check_github_latest_release, decode_base64, UpdateCheckResult};
 
 fn now_ms() -> i64 {
@@ -282,6 +283,7 @@ pub struct EngineHandle {
     force_reconnect: Arc<AtomicBool>,
     rule_engine: Arc<Mutex<RuleEngine>>,
     curve_eval: Arc<Mutex<CurveEvaluator>>,
+    thermal_tracker: Arc<Mutex<ThermalTracker>>,
     specs: Arc<RwLock<Option<HardwareSpecs>>>,
     last_applied_rpm: Arc<Mutex<Option<u16>>>,
     last_applied_rgb_sw: Arc<Mutex<Option<bool>>>,
@@ -296,6 +298,7 @@ pub struct EngineHandle {
 impl EngineHandle {
     pub fn new(config_path: PathBuf) -> Self {
         let config = AppConfig::load_or_default(&config_path);
+        let sessions_path = config_path.with_file_name("sessions.json");
         let lhm_url = config.general.lhm_url.clone();
         let initial_dev = DeviceSnapshot::default();
         let (gear_key, gear_source, effective_gears) = resolve_effective_gears(&config, &initial_dev);
@@ -330,6 +333,7 @@ impl EngineHandle {
             force_reconnect: Arc::new(AtomicBool::new(false)),
             rule_engine: Arc::new(Mutex::new(RuleEngine::new())),
             curve_eval: Arc::new(Mutex::new(CurveEvaluator::new())),
+            thermal_tracker: Arc::new(Mutex::new(ThermalTracker::load(sessions_path))),
             specs: Arc::new(RwLock::new(None)),
             last_applied_rpm: Arc::new(Mutex::new(None)),
             last_applied_rgb_sw: Arc::new(Mutex::new(None)),
@@ -481,6 +485,44 @@ impl EngineHandle {
                     eval_handle.status.write().await.conflicts = c;
                 }
                 eval_handle.evaluate_now().await;
+                let snap = eval_handle.status.read().await.clone();
+                let (cpu_t, gpu_t, ts_ms) = if let Some(ref t) = snap.telemetry {
+                    (t.cpu_temp_c, t.gpu_temp_c, t.timestamp_ms)
+                } else {
+                    (None, None, now_ms())
+                };
+                let win_id = snap
+                    .evaluation
+                    .as_ref()
+                    .and_then(|e| e.winning_rule_id.as_deref());
+                let win_name = snap
+                    .evaluation
+                    .as_ref()
+                    .and_then(|e| e.winning_rule_name.as_deref());
+                let active_label = snap
+                    .evaluation
+                    .as_ref()
+                    .map(|e| e.summary.clone())
+                    .unwrap_or_default();
+                let cooling_label = format_cooling_label(
+                    snap.evaluation
+                        .as_ref()
+                        .and_then(|e| e.resolved_action.cooling.as_ref()),
+                    &snap.effective_gears,
+                );
+                let sample = ThermalSample {
+                    timestamp_ms: ts_ms,
+                    cpu_temp_c: cpu_t,
+                    gpu_temp_c: gpu_t,
+                    rpm: snap.device.current_rpm,
+                    target_rpm: snap.target_rpm,
+                    active_rule: active_label,
+                };
+                eval_handle
+                    .thermal_tracker
+                    .lock()
+                    .await
+                    .record_sample(sample, win_id, win_name, &cooling_label);
             }
         });
 
@@ -910,12 +952,28 @@ impl EngineHandle {
             .await
             .clone()
             .ok_or_else(|| "散热器未连接".to_string())?;
-        let gears = client
-            .sync_firmware_gears()
-            .await
-            .ok_or_else(|| "当前设备未响应 0x26 原版档位查询，已保持品牌或自定义默认值".to_string())?;
-        self.status.write().await.device = client.snapshot_state().await;
-        self.evaluate_now().await;
+        // Read 0x26 on-demand without permanently overwriting verified brand defaults,
+        // because dynamic curve writes can alter BRB02's stored gear slot values.
+        let mut gears = client.snapshot_state().await.capabilities.gears;
+        let mut updated_any = false;
+        for g in gears.iter_mut() {
+            match client.query_any_cooling_config(0, g.gear).await {
+                Ok(CoolingConfig::Fixed { rpm, .. }) if (300..=8000).contains(&rpm) => {
+                    g.rpm = rpm;
+                    updated_any = true;
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    if !updated_any {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        if !updated_any {
+            return Err("当前设备未响应 0x26 原版档位查询，已保持品牌或自定义默认值".to_string());
+        }
         Ok(gears)
     }
 
@@ -930,6 +988,27 @@ impl EngineHandle {
         st.gear_source = source;
         st.effective_gears = gears;
         st
+    }
+
+    pub async fn thermal_history(&self, minutes: u32) -> ThermalHistoryResponse {
+        self.thermal_tracker.lock().await.snapshot(minutes)
+    }
+
+    pub async fn toggle_manual_session(&self, label: Option<String>) -> ThermalHistoryResponse {
+        let snap = self.status().await;
+        let cooling_label = format_cooling_label(
+            snap.evaluation
+                .as_ref()
+                .and_then(|e| e.resolved_action.cooling.as_ref()),
+            &snap.effective_gears,
+        );
+        let mut tracker = self.thermal_tracker.lock().await;
+        tracker.toggle_manual_session(label, cooling_label, now_ms());
+        tracker.snapshot(30)
+    }
+
+    pub async fn clear_thermal_sessions(&self) {
+        self.thermal_tracker.lock().await.clear_sessions();
     }
 
     pub async fn hardware_specs(&self) -> Option<HardwareSpecs> {
@@ -1401,6 +1480,19 @@ pub fn gear_to_rpm_with_presets(gear: u8, gears: &[GearPreset]) -> u16 {
         .find(|g| g.gear == gear)
         .map(|g| g.rpm)
         .unwrap_or_else(|| CoolingAction::gear_to_rpm(gear))
+}
+
+fn format_cooling_label(action: Option<&CoolingAction>, gears: &[GearPreset]) -> String {
+    match action {
+        Some(CoolingAction::Gear(g)) => {
+            let rpm = gear_to_rpm_with_presets(*g, gears);
+            format!("{g}档 ({rpm} RPM)")
+        }
+        Some(CoolingAction::FixedRpm(rpm)) => format!("{rpm} RPM"),
+        Some(CoolingAction::Curve(id)) => format!("曲线:{id}"),
+        Some(CoolingAction::FanOff) => "停转".into(),
+        None => "默认".into(),
+    }
 }
 
 pub fn rpm_to_gear_with_presets(rpm: u16, gears: &[GearPreset]) -> u8 {

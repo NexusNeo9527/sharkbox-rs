@@ -1302,14 +1302,14 @@ export const SystemSettingsView: React.FC<Props> = ({
           }}
         >
           <span>{t(lang, "版本与更新", "Version & Updates")}</span>
-          <span className="sb-mono">v{updateResult?.current_version ?? "0.2.6"}</span>
+          <span className="sb-mono">v{updateResult?.current_version ?? "0.2.7"}</span>
         </div>
 
         <div className="p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5 text-[12px]">
               <div className="font-medium">
-                SharkBox RS <span className="sb-mono sb-text-2">v{updateResult?.current_version ?? "0.2.6"}</span>
+                SharkBox RS <span className="sb-mono sb-text-2">v{updateResult?.current_version ?? "0.2.7"}</span>
               </div>
               <p className="text-[11.5px] sb-muted">
                 {t(

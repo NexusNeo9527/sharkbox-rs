@@ -5,6 +5,17 @@ All notable changes to **SharkBox RS** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.7] - 2026-12-28
+
+### Added
+- **Zero-WebView2 ultra-low-memory tray lifecycle**: closing the main window to tray or starting silently with `--minimized` destroys WebView2 windows so `msedgewebview2.exe` subprocesses exit completely (~20 MB pure Rust idle host). Main window and Mini Widget are recreated on demand with saved window geometry restored.
+- **Curve presets, keyboard fine-tuning & JSON sharing**: added reusable fan curve presets, keyboard node adjustment, rule search/filtering, and shared JSON import/export modals (`JsonShareModal`, `RgbEffectPicker`).
+- **Dynamic localized tray menu**: system tray menu dynamically syncs language, effective gear RPMs, and active-mode `●` indicator.
+
+### Fixed & Improved
+- **Security & reliability hardening**: tightened local HTTP API CORS/origin protection, hardened USB HID/BLE transport reconnect and conflict handling, improved thermal history sleep-gap accounting, and fixed CPU temp/audio spectrum telemetry edge cases.
+- **UI/UX polish & hidden-window power savings**: paused unnecessary polling when hidden, refined Mini Widget dynamic visibility startup, refreshed Dashboard/Cooling/Rules/Lighting/Settings layouts, and fixed small dialog/chime edge cases.
+
 ## [0.2.6] - 2026-12-26
 
 ### Changed
@@ -105,6 +116,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RGB lighting controls, LCD power toggle, periodic telemetry push (`0x07 IssueSystemInfo`), system tray integration, and local Axum REST API (`127.0.0.1:28920`).
 - Bilingual UI (`zh-CN` / `en-US`) with Dark & Light themes.
 
+[0.2.7]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.7
+[0.2.6]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.6
 [0.2.5]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.5
 [0.2.4]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.4
 [0.2.3]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.3

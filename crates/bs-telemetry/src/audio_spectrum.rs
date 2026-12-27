@@ -173,15 +173,53 @@ unsafe fn decode_capture_to_mono(
     }
     out.reserve(frames);
     if is_float && bits == 32 {
-        let slice = std::slice::from_raw_parts(data as *const f32, frames * channels);
-        for frame in slice.chunks_exact(channels) {
-            let sum: f32 = frame.iter().copied().sum();
+        let byte_step = 4usize;
+        for f in 0..frames {
+            let mut sum = 0.0f32;
+            for c in 0..channels {
+                let off = (f * channels + c) * byte_step;
+                let sample = std::ptr::read_unaligned(data.add(off) as *const f32);
+                if sample.is_finite() {
+                    sum += sample;
+                }
+            }
             out.push((sum / channels as f32).clamp(-1.0, 1.0));
         }
-    } else if bits == 16 {
-        let slice = std::slice::from_raw_parts(data as *const i16, frames * channels);
-        for frame in slice.chunks_exact(channels) {
-            let sum: f32 = frame.iter().map(|&s| s as f32 / 32768.0).sum();
+    } else if !is_float && bits == 16 {
+        let byte_step = 2usize;
+        for f in 0..frames {
+            let mut sum = 0.0f32;
+            for c in 0..channels {
+                let off = (f * channels + c) * byte_step;
+                let sample = std::ptr::read_unaligned(data.add(off) as *const i16);
+                sum += sample as f32 / 32768.0;
+            }
+            out.push((sum / channels as f32).clamp(-1.0, 1.0));
+        }
+    } else if !is_float && bits == 24 {
+        let byte_step = 3usize;
+        for f in 0..frames {
+            let mut sum = 0.0f32;
+            for c in 0..channels {
+                let off = (f * channels + c) * byte_step;
+                let b0 = *data.add(off) as i32;
+                let b1 = *data.add(off + 1) as i32;
+                let b2 = *data.add(off + 2) as i32;
+                // Sign-extend 24-bit little-endian signed integer
+                let raw = ((b2 << 24) | (b1 << 16) | (b0 << 8)) >> 8;
+                sum += raw as f32 / 8_388_608.0;
+            }
+            out.push((sum / channels as f32).clamp(-1.0, 1.0));
+        }
+    } else if !is_float && bits == 32 {
+        let byte_step = 4usize;
+        for f in 0..frames {
+            let mut sum = 0.0f32;
+            for c in 0..channels {
+                let off = (f * channels + c) * byte_step;
+                let sample = std::ptr::read_unaligned(data.add(off) as *const i32);
+                sum += sample as f32 / 2_147_483_648.0;
+            }
             out.push((sum / channels as f32).clamp(-1.0, 1.0));
         }
     }
@@ -215,8 +253,17 @@ impl AudioSpectrumMonitor {
                 unsafe {
                     let hr_init = CoInitializeEx(None, COINIT_MULTITHREADED);
                     let need_uninit = hr_init.is_ok();
-                    if let Err(e) = run_wasapi_loop(&level_bg, &sens_bg, &stop_bg) {
-                        warn!(err = %e, "WASAPI loopback audio monitor exited");
+                    while !stop_bg.load(Ordering::Relaxed) {
+                        if let Err(e) = run_wasapi_loop(&level_bg, &sens_bg, &stop_bg) {
+                            warn!(err = %e, "WASAPI loopback monitor interrupted; retrying in 1s");
+                            level_bg.store(0, Ordering::Relaxed);
+                            for _ in 0..10 {
+                                if stop_bg.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(100));
+                            }
+                        }
                     }
                     level_bg.store(0, Ordering::Relaxed);
                     if need_uninit {
@@ -301,19 +348,15 @@ unsafe fn run_wasapi_loop(
         thread::sleep(Duration::from_millis(25));
         let mut latest_raw: Option<u8> = None;
 
-        while let Ok(pkt_len) = capture_client.GetNextPacketSize() {
+        loop {
+            let pkt_len = capture_client.GetNextPacketSize()?;
             if pkt_len == 0 {
                 break;
             }
             let mut data_ptr = std::ptr::null_mut();
             let mut num_frames = 0u32;
             let mut flags = 0u32;
-            if capture_client
-                .GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
-                .is_err()
-            {
-                break;
-            }
+            capture_client.GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)?;
             if (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || num_frames == 0 {
                 latest_raw = Some(0);
             } else {

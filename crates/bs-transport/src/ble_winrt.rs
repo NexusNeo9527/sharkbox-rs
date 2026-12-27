@@ -776,7 +776,7 @@ impl CoolerTransport for WinRtBleTransport {
     async fn send_raw(&self, data: Vec<u8>) -> Result<(), TransportError> {
         let tx_char = self.tx_char.clone();
         let write_opt = self.tx_write_option;
-        tokio::task::spawn_blocking(move || {
+        let fut = tokio::task::spawn_blocking(move || {
             ensure_com_mta();
             let writer = DataWriter::new()?;
             writer.WriteBytes(&data)?;
@@ -790,8 +790,10 @@ impl CoolerTransport for WinRtBleTransport {
                 )));
             }
             Ok(())
-        })
-        .await?
+        });
+        tokio::time::timeout(Duration::from_secs(4), fut)
+            .await
+            .map_err(|_| TransportError::Timeout(0))??
     }
 
     fn take_raw_rx(&mut self) -> Option<mpsc::UnboundedReceiver<RawPacket>> {

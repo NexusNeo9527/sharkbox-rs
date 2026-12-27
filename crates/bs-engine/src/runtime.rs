@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -267,6 +267,83 @@ struct DesiredDeviceState {
     lcd_switch: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RgbSyncPlan {
+    send_switch: Option<bool>,
+    next_rule_sw_overridden: bool,
+    sleep_after_switch_ms: u64,
+    send_effect: Option<RgbEffectConfig>,
+    next_rule_eff_overridden: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_rgb_sync(
+    desired_sw: Option<bool>,
+    desired_eff: Option<&RgbEffectConfig>,
+    last_sw: Option<bool>,
+    last_eff: Option<&RgbEffectConfig>,
+    baseline_sw: Option<bool>,
+    baseline_eff: Option<&RgbEffectConfig>,
+    rule_sw_overridden: bool,
+    rule_eff_overridden: bool,
+) -> RgbSyncPlan {
+    let effective_sw = if desired_sw.is_some() {
+        desired_sw
+    } else if desired_eff.is_some() {
+        Some(true)
+    } else {
+        None
+    };
+
+    let mut send_switch = None;
+    let mut next_rule_sw_overridden = rule_sw_overridden;
+    let mut sleep_after_switch_ms = 0u64;
+
+    if let Some(sw) = effective_sw {
+        next_rule_sw_overridden = true;
+        if last_sw != Some(sw) {
+            send_switch = Some(sw);
+            if desired_sw.is_none() && sw && desired_eff.is_some() {
+                sleep_after_switch_ms = 50;
+            }
+        }
+    } else if rule_sw_overridden {
+        if let Some(base_sw) = baseline_sw {
+            if last_sw != Some(base_sw) {
+                send_switch = Some(base_sw);
+            }
+        }
+        next_rule_sw_overridden = false;
+    }
+
+    let mut send_effect = None;
+    let mut next_rule_eff_overridden = rule_eff_overridden;
+
+    if effective_sw == Some(false) {
+        // Suppress effect writes when RGB is explicitly forced OFF (e.g., Night Quiet overlay).
+    } else if let Some(eff) = desired_eff {
+        next_rule_eff_overridden = true;
+        if last_eff != Some(eff) {
+            send_effect = Some(eff.clone());
+        }
+    } else if rule_eff_overridden {
+        if let Some(base_eff) = baseline_eff {
+            if last_eff != Some(base_eff) {
+                send_effect = Some(base_eff.clone());
+            }
+        }
+        next_rule_eff_overridden = false;
+    }
+
+    RgbSyncPlan {
+        send_switch,
+        next_rule_sw_overridden,
+        sleep_after_switch_ms,
+        send_effect,
+        next_rule_eff_overridden,
+    }
+}
+
 #[derive(Clone)]
 pub struct EngineHandle {
     config_path: PathBuf,
@@ -280,7 +357,10 @@ pub struct EngineHandle {
     desired: Arc<RwLock<DesiredDeviceState>>,
     device_notify: Arc<Notify>,
     show_window_notify: Arc<Notify>,
+    hotkeys_notify: Arc<Notify>,
     force_reconnect: Arc<AtomicBool>,
+    suspended: Arc<AtomicBool>,
+    last_resume_ms: Arc<AtomicI64>,
     rule_engine: Arc<Mutex<RuleEngine>>,
     curve_eval: Arc<Mutex<CurveEvaluator>>,
     thermal_tracker: Arc<Mutex<ThermalTracker>>,
@@ -291,8 +371,10 @@ pub struct EngineHandle {
     last_applied_rgb_eff: Arc<Mutex<Option<RgbEffectConfig>>>,
     baseline_rgb_sw: Arc<Mutex<Option<bool>>>,
     baseline_rgb_eff: Arc<Mutex<Option<RgbEffectConfig>>>,
+    baseline_lcd_sw: Arc<Mutex<Option<bool>>>,
     rule_rgb_sw_overridden: Arc<Mutex<bool>>,
     rule_rgb_eff_overridden: Arc<Mutex<bool>>,
+    rule_lcd_sw_overridden: Arc<Mutex<bool>>,
 }
 
 impl EngineHandle {
@@ -330,7 +412,10 @@ impl EngineHandle {
             desired: Arc::new(RwLock::new(DesiredDeviceState::default())),
             device_notify: Arc::new(Notify::new()),
             show_window_notify: Arc::new(Notify::new()),
+            hotkeys_notify: Arc::new(Notify::new()),
             force_reconnect: Arc::new(AtomicBool::new(false)),
+            suspended: Arc::new(AtomicBool::new(false)),
+            last_resume_ms: Arc::new(AtomicI64::new(0)),
             rule_engine: Arc::new(Mutex::new(RuleEngine::new())),
             curve_eval: Arc::new(Mutex::new(CurveEvaluator::new())),
             thermal_tracker: Arc::new(Mutex::new(ThermalTracker::load(sessions_path))),
@@ -341,8 +426,10 @@ impl EngineHandle {
             last_applied_rgb_eff: Arc::new(Mutex::new(None)),
             baseline_rgb_sw: Arc::new(Mutex::new(None)),
             baseline_rgb_eff: Arc::new(Mutex::new(None)),
+            baseline_lcd_sw: Arc::new(Mutex::new(None)),
             rule_rgb_sw_overridden: Arc::new(Mutex::new(false)),
             rule_rgb_eff_overridden: Arc::new(Mutex::new(false)),
+            rule_lcd_sw_overridden: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -464,7 +551,9 @@ impl EngineHandle {
                     let (_fg, procs) = proc_mon.snapshot();
                     let conflicts = if tick_ms - last_conflict_scan >= 5000 {
                         last_conflict_scan = tick_ms;
-                        Some(detect_official_conflicts())
+                        Some(bs_transport::detect_conflicts_from_processes(
+                            procs.iter().map(|p| (p.pid, p.name.as_str())),
+                        ))
                     } else {
                         None
                     };
@@ -530,6 +619,7 @@ impl EngineHandle {
         tokio::spawn(async move {
             let mut last_reconnect_attempt = 0i64;
             let mut last_lcd_push = 0i64;
+            let mut pending_usb_upgrade = false;
             let mut audio_monitor: Option<AudioSpectrumMonitor> = None;
             let mut last_audio_level = 0u8;
             let mut last_audio_push = 0i64;
@@ -543,11 +633,34 @@ impl EngineHandle {
             };
 
             loop {
+                if self.suspended.load(Ordering::SeqCst) {
+                    tokio::select! {
+                        _ = self.device_notify.notified() => {}
+                        _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    }
+                    continue;
+                }
+
                 let tick_ms = now_ms();
                 let cfg = self.config.read().await.clone();
 
                 if self.force_reconnect.swap(false, Ordering::SeqCst) {
                     last_reconnect_attempt = 0;
+                }
+
+                // Seamless BLE -> USB upgrade when USB cooler arrives in Auto mode.
+                if pending_usb_upgrade {
+                    pending_usb_upgrade = false;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    match CoolerClient::connect_usb_first().await {
+                        Ok(usb_client) => {
+                            info!("upgrading active BLE connection to USB HID");
+                            self.attach_client(usb_client).await;
+                        }
+                        Err(e) => {
+                            debug!(err = %e, "USB upgrade attempt skipped; keeping BLE connection");
+                        }
+                    }
                 }
 
                 // Auto-connect / reconnect every 5s when disconnected (or immediately on hotplug/wake).
@@ -581,7 +694,7 @@ impl EngineHandle {
                                 }
                             } else {
                                 let mut fan_ready = true;
-                                if *last == Some(0) {
+                                if last.is_none() || *last == Some(0) {
                                     if let Err(e) = client.set_fan_switch(true).await {
                                         warn!("set_fan_switch(true) failed: {e}");
                                         fan_ready = false;
@@ -603,96 +716,93 @@ impl EngineHandle {
                     }
 
                     if caps.supports_rgb {
-                    if let Some(rgb_sw) = desired.rgb_switch {
-                        *self.rule_rgb_sw_overridden.lock().await = true;
-                        let mut last = self.last_applied_rgb_sw.lock().await;
-                        if *last != Some(rgb_sw) {
-                            match client.set_rgb_switch(rgb_sw).await {
-                                Ok(()) => *last = Some(rgb_sw),
-                                Err(e) => warn!("set_rgb_switch({rgb_sw}) failed: {e}"),
-                            }
-                        }
-                    } else {
-                        let was_overridden = *self.rule_rgb_sw_overridden.lock().await;
-                        if was_overridden {
-                            if let Some(base_sw) = *self.baseline_rgb_sw.lock().await {
-                                let mut last = self.last_applied_rgb_sw.lock().await;
-                                if *last != Some(base_sw) {
-                                    match client.set_rgb_switch(base_sw).await {
-                                        Ok(()) => {
-                                            *last = Some(base_sw);
-                                            *self.rule_rgb_sw_overridden.lock().await = false;
-                                        }
-                                        Err(e) => warn!("restore baseline set_rgb_switch({base_sw}) failed: {e}"),
-                                    }
-                                } else {
-                                    *self.rule_rgb_sw_overridden.lock().await = false;
-                                }
-                            } else {
-                                *self.rule_rgb_sw_overridden.lock().await = false;
-                            }
-                        }
-                    }
+                        let last_sw = *self.last_applied_rgb_sw.lock().await;
+                        let last_eff = self.last_applied_rgb_eff.lock().await.clone();
+                        let base_sw = *self.baseline_rgb_sw.lock().await;
+                        let base_eff = self.baseline_rgb_eff.lock().await.clone();
+                        let sw_ovr = *self.rule_rgb_sw_overridden.lock().await;
+                        let eff_ovr = *self.rule_rgb_eff_overridden.lock().await;
 
-                    if let Some(ref eff) = desired.rgb_effect {
-                        *self.rule_rgb_eff_overridden.lock().await = true;
-                        let mut sw_ready = true;
-                        if desired.rgb_switch.is_none() {
-                            let mut last_sw = self.last_applied_rgb_sw.lock().await;
-                            if *last_sw == Some(false) {
-                                match client.set_rgb_switch(true).await {
-                                    Ok(()) => {
-                                        *last_sw = Some(true);
-                                        *self.rule_rgb_sw_overridden.lock().await = true;
-                                        tokio::time::sleep(Duration::from_millis(50)).await;
-                                    }
-                                    Err(e) => {
-                                        warn!("auto set_rgb_switch(true) for effect failed: {e}");
-                                        sw_ready = false;
+                        let plan = plan_rgb_sync(
+                            desired.rgb_switch,
+                            desired.rgb_effect.as_ref(),
+                            last_sw,
+                            last_eff.as_ref(),
+                            base_sw,
+                            base_eff.as_ref(),
+                            sw_ovr,
+                            eff_ovr,
+                        );
+
+                        let mut sw_ok = true;
+                        if let Some(sw) = plan.send_switch {
+                            match client.set_rgb_switch(sw).await {
+                                Ok(()) => {
+                                    *self.last_applied_rgb_sw.lock().await = Some(sw);
+                                    *self.rule_rgb_sw_overridden.lock().await =
+                                        plan.next_rule_sw_overridden;
+                                    if plan.sleep_after_switch_ms > 0 {
+                                        tokio::time::sleep(Duration::from_millis(
+                                            plan.sleep_after_switch_ms,
+                                        ))
+                                        .await;
                                     }
                                 }
+                                Err(e) => {
+                                    warn!("set_rgb_switch({sw}) failed: {e}");
+                                    sw_ok = false;
+                                }
                             }
+                        } else {
+                            *self.rule_rgb_sw_overridden.lock().await =
+                                plan.next_rule_sw_overridden;
                         }
-                        if sw_ready {
-                            let mut last = self.last_applied_rgb_eff.lock().await;
-                            if last.as_ref() != Some(eff) {
+
+                        if sw_ok {
+                            if let Some(eff) = plan.send_effect {
                                 match client.set_rgb_effect(eff.clone()).await {
-                                    Ok(()) => *last = Some(eff.clone()),
+                                    Ok(()) => {
+                                        *self.last_applied_rgb_eff.lock().await = Some(eff);
+                                        *self.rule_rgb_eff_overridden.lock().await =
+                                            plan.next_rule_eff_overridden;
+                                    }
                                     Err(e) => warn!("set_rgb_effect failed: {e}"),
                                 }
-                            }
-                        }
-                    } else {
-                        let was_overridden = *self.rule_rgb_eff_overridden.lock().await;
-                        if was_overridden {
-                            if let Some(base_eff) = self.baseline_rgb_eff.lock().await.clone() {
-                                let mut last = self.last_applied_rgb_eff.lock().await;
-                                if last.as_ref() != Some(&base_eff) {
-                                    match client.set_rgb_effect(base_eff.clone()).await {
-                                        Ok(()) => {
-                                            *last = Some(base_eff);
-                                            *self.rule_rgb_eff_overridden.lock().await = false;
-                                        }
-                                        Err(e) => warn!("restore baseline set_rgb_effect failed: {e}"),
-                                    }
-                                } else {
-                                    *self.rule_rgb_eff_overridden.lock().await = false;
-                                }
                             } else {
-                                *self.rule_rgb_eff_overridden.lock().await = false;
+                                *self.rule_rgb_eff_overridden.lock().await =
+                                    plan.next_rule_eff_overridden;
                             }
                         }
-                    }
                     }
 
-                    if let Some(lcd_sw) = desired.lcd_switch {
-                        if caps.supports_lcd {
+                    if caps.supports_lcd {
+                        if let Some(lcd_sw) = desired.lcd_switch {
+                            *self.rule_lcd_sw_overridden.lock().await = true;
                             let mut last = self.last_applied_lcd_sw.lock().await;
                             if *last != Some(lcd_sw) {
                                 match client.set_lcd_switch(lcd_sw).await {
                                     Ok(()) => *last = Some(lcd_sw),
                                     Err(e) => warn!("set_lcd_switch({lcd_sw}) failed: {e}"),
                                 }
+                            }
+                        } else if *self.rule_lcd_sw_overridden.lock().await {
+                            if let Some(base_lcd) = *self.baseline_lcd_sw.lock().await {
+                                let mut last = self.last_applied_lcd_sw.lock().await;
+                                if *last != Some(base_lcd) {
+                                    match client.set_lcd_switch(base_lcd).await {
+                                        Ok(()) => {
+                                            *last = Some(base_lcd);
+                                            *self.rule_lcd_sw_overridden.lock().await = false;
+                                        }
+                                        Err(e) => warn!(
+                                            "restore baseline set_lcd_switch({base_lcd}) failed: {e}"
+                                        ),
+                                    }
+                                } else {
+                                    *self.rule_lcd_sw_overridden.lock().await = false;
+                                }
+                            } else {
+                                *self.rule_lcd_sw_overridden.lock().await = false;
                             }
                         }
                     }
@@ -768,11 +878,13 @@ impl EngineHandle {
                             match ev {
                                 Some(UsbHotplugEvent::Arrived(sym)) => {
                                     info!(path = %sym, "USB cooler arrived");
-                                    if !dev_connected
-                                        || (cfg.general.transport_preference == TransportPreference::Auto
-                                            && dev_transport_kind == Some(TransportKind::Ble))
-                                    {
+                                    if !dev_connected {
                                         last_reconnect_attempt = 0;
+                                    } else if cfg.general.transport_preference
+                                        == TransportPreference::Auto
+                                        && dev_transport_kind == Some(TransportKind::Ble)
+                                    {
+                                        pending_usb_upgrade = true;
                                     }
                                     woken_for_device = true;
                                 }
@@ -838,11 +950,13 @@ impl EngineHandle {
         }
         let client_arc = Arc::new(client);
         *self.client.write().await = Some(client_arc);
-        // Seed baseline RGB state from live device readback
+        // Seed baseline RGB & LCD state from live device readback
         *self.baseline_rgb_sw.lock().await = snap.rgb_switch;
         *self.baseline_rgb_eff.lock().await = snap.rgb_effect.clone();
+        *self.baseline_lcd_sw.lock().await = snap.lcd_switch;
         *self.rule_rgb_sw_overridden.lock().await = false;
         *self.rule_rgb_eff_overridden.lock().await = false;
+        *self.rule_lcd_sw_overridden.lock().await = false;
         // Force re-apply next wake so rules sync immediately on reconnect
         *self.last_applied_rpm.lock().await = None;
         *self.last_applied_rgb_sw.lock().await = None;
@@ -1011,6 +1125,13 @@ impl EngineHandle {
         self.thermal_tracker.lock().await.clear_sessions();
     }
 
+    pub async fn finalize_active_session(&self) {
+        self.thermal_tracker
+            .lock()
+            .await
+            .finalize_if_active(now_ms());
+    }
+
     pub async fn hardware_specs(&self) -> Option<HardwareSpecs> {
         self.specs.read().await.clone()
     }
@@ -1024,30 +1145,49 @@ impl EngineHandle {
         Arc::clone(&self.show_window_notify)
     }
 
+    /// Notifier signaled when `global_hotkeys_enabled` changes in config.
+    pub fn hotkeys_notifier(&self) -> Arc<Notify> {
+        Arc::clone(&self.hotkeys_notify)
+    }
+
     /// Signals the desktop shell to restore and focus the main window.
     pub fn request_show_window(&self) {
         self.show_window_notify.notify_one();
     }
 
-    /// Best-effort suspend hook: stops the cooler fan before the laptop enters sleep.
+    /// Best-effort suspend hook: pauses sync loop and stops the cooler fan before sleep.
     pub async fn handle_system_suspend(&self) {
+        self.suspended.store(true, Ordering::SeqCst);
         let sleep_fan_off = self.config.read().await.general.sleep_fan_off;
         if !sleep_fan_off {
             return;
         }
         if let Some(client) = self.client.read().await.clone() {
-            match client.set_fan_switch(false).await {
-                Ok(()) => {
+            match tokio::time::timeout(
+                Duration::from_millis(1200),
+                client.set_fan_switch(false),
+            )
+            .await
+            {
+                Ok(Ok(())) => {
                     *self.last_applied_rpm.lock().await = Some(0);
                     info!("system suspending: cooler fan stopped");
                 }
-                Err(e) => warn!("system suspend fan-off failed: {e}"),
+                Ok(Err(e)) => warn!("system suspend fan-off failed: {e}"),
+                Err(_) => warn!("system suspend fan-off timed out"),
             }
         }
     }
 
     /// Resume hook: drops stale BLE/USB handle and triggers an immediate reconnect.
     pub async fn handle_system_resume(&self) {
+        let now = now_ms();
+        let was_suspended = self.suspended.swap(false, Ordering::SeqCst);
+        let prev = self.last_resume_ms.swap(now, Ordering::SeqCst);
+        if !was_suspended && now.saturating_sub(prev) < 3000 {
+            debug!("ignoring duplicate system resume notification");
+            return;
+        }
         info!("system resumed: scheduling immediate cooler reconnect");
         *self.last_applied_rpm.lock().await = None;
         *self.last_applied_rgb_sw.lock().await = None;
@@ -1124,12 +1264,13 @@ impl EngineHandle {
     }
 
     pub async fn update_config(&self, new_cfg: AppConfig) -> Result<AppConfig, ConfigError> {
-        let (prev_startup, prev_admin, prev_min) = {
+        let (prev_startup, prev_admin, prev_min, prev_hotkeys) = {
             let g = self.config.read().await;
             (
                 g.general.launch_on_startup,
                 g.general.launch_as_admin,
                 g.general.start_minimized,
+                g.general.global_hotkeys_enabled,
             )
         };
         if prev_startup != new_cfg.general.launch_on_startup
@@ -1148,11 +1289,15 @@ impl EngineHandle {
                 ))
             })?;
         }
+        let next_hotkeys = new_cfg.general.global_hotkeys_enabled;
         new_cfg.save_atomic(&self.config_path)?;
         if let Ok(mut g) = self.lhm_url_shared.lock() {
             *g = new_cfg.general.lhm_url.clone();
         }
         *self.config.write().await = new_cfg.clone();
+        if prev_hotkeys != next_hotkeys {
+            self.hotkeys_notify.notify_one();
+        }
         self.evaluate_now().await;
         Ok(new_cfg)
     }
@@ -1183,6 +1328,10 @@ impl EngineHandle {
     }
 
     pub async fn list_processes(&self) -> Vec<RunningProcess> {
+        let cached = self.latest_processes.read().await.clone();
+        if !cached.is_empty() {
+            return cached;
+        }
         tokio::task::spawn_blocking(|| {
             let mut m = ProcessMonitor::new();
             m.snapshot().1
@@ -1272,6 +1421,25 @@ impl EngineHandle {
             .ok_or_else(|| "散热器未连接".to_string())?;
         client.set_lcd_switch(on).await.map_err(|e| e.to_string())?;
         *self.last_applied_lcd_sw.lock().await = Some(on);
+        *self.baseline_lcd_sw.lock().await = Some(on);
+        *self.rule_lcd_sw_overridden.lock().await = false;
+
+        // Clear legacy default lcd_switch pins so the background loop doesn't revert direct toggles.
+        let need_clear_defaults = {
+            let cfg = self.config.read().await;
+            cfg.ac_default.lcd_switch.is_some() || cfg.battery_default.lcd_switch.is_some()
+        };
+        if need_clear_defaults {
+            let mut next_cfg = self.config.read().await.clone();
+            next_cfg.ac_default.lcd_switch = None;
+            next_cfg.battery_default.lcd_switch = None;
+            if let Err(e) = next_cfg.save_atomic(&self.config_path) {
+                warn!("failed to clear default lcd_switch in config: {e}");
+            }
+            *self.config.write().await = next_cfg;
+            self.evaluate_now().await;
+        }
+
         self.status.write().await.device = client.snapshot_state().await;
         Ok(())
     }
@@ -1635,5 +1803,94 @@ mod tests {
         assert!(diag.get("device").is_some());
         assert!(diag.get("general_settings").is_some());
         assert!(diag.get("is_elevated").is_some());
+    }
+
+    #[test]
+    fn rgb_sync_plan_prevents_flicker_and_respects_night_quiet() {
+        let eff = RgbEffectConfig {
+            mode: 2,
+            sub_mode: 1,
+            param: 2750,
+            brightness: 80,
+            speed: 20,
+            r: 0x10,
+            g: 0xD9,
+            b: 0x98,
+        };
+        let base_eff = RgbEffectConfig {
+            mode: 1,
+            sub_mode: 0,
+            param: 0,
+            brightness: 50,
+            speed: 10,
+            r: 0xFF,
+            g: 0xFF,
+            b: 0xFF,
+        };
+
+        // 1. Baseline RGB OFF + rule with rgb_effect only:
+        //    Tick 1 turns switch ON + sends effect.
+        let p1 = plan_rgb_sync(
+            None,
+            Some(&eff),
+            Some(false),
+            Some(&base_eff),
+            Some(false),
+            Some(&base_eff),
+            false,
+            false,
+        );
+        assert_eq!(p1.send_switch, Some(true));
+        assert_eq!(p1.sleep_after_switch_ms, 50);
+        assert!(p1.next_rule_sw_overridden);
+        assert_eq!(p1.send_effect, Some(eff.clone()));
+        assert!(p1.next_rule_eff_overridden);
+
+        //    Tick 2 with same state must send NOTHING (no infinite flicker loop!).
+        let p2 = plan_rgb_sync(
+            None,
+            Some(&eff),
+            Some(true),
+            Some(&eff),
+            Some(false),
+            Some(&base_eff),
+            p1.next_rule_sw_overridden,
+            p1.next_rule_eff_overridden,
+        );
+        assert_eq!(p2.send_switch, None);
+        assert_eq!(p2.send_effect, None);
+        assert!(p2.next_rule_sw_overridden);
+        assert!(p2.next_rule_eff_overridden);
+
+        //    Tick 3 when rule exits restores baseline switch OFF and clears overrides.
+        let p3 = plan_rgb_sync(
+            None,
+            None,
+            Some(true),
+            Some(&eff),
+            Some(false),
+            Some(&base_eff),
+            p2.next_rule_sw_overridden,
+            p2.next_rule_eff_overridden,
+        );
+        assert_eq!(p3.send_switch, Some(false));
+        assert!(!p3.next_rule_sw_overridden);
+        assert_eq!(p3.send_effect, Some(base_eff.clone()));
+        assert!(!p3.next_rule_eff_overridden);
+
+        // 2. Night Quiet overlay (rgb_switch=Some(false)) + game rule (rgb_effect=Some(eff))
+        //    must turn switch OFF and suppress effect writes.
+        let p_night = plan_rgb_sync(
+            Some(false),
+            Some(&eff),
+            Some(true),
+            Some(&base_eff),
+            Some(true),
+            Some(&base_eff),
+            false,
+            false,
+        );
+        assert_eq!(p_night.send_switch, Some(false));
+        assert_eq!(p_night.send_effect, None);
     }
 }

@@ -36,7 +36,12 @@ interface Props {
   tempUnit: string;
   historyCpu: number[];
   historyGpu: number[];
+  historyCpuTemp?: number[];
+  historyGpuTemp?: number[];
   historyRpm: number[];
+  reconnecting?: boolean;
+  conflictErr?: string | null;
+  onDismissConflictErr?: () => void;
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
   onRefreshStatus: () => Promise<void>;
   onOverride: (req: OverrideRequest) => Promise<void>;
@@ -203,14 +208,16 @@ function Sparkline({
       </svg>
     );
   }
+  const padX = 4;
   const coords: [number, number][] = data.map((v, i) => {
-    const x = (i / Math.max(1, data.length - 1)) * w;
+    const x = padX + (i / Math.max(1, data.length - 1)) * (w - padX * 2);
     const y = h - Math.min(1, Math.max(0, v / max)) * (h - 8) - 4;
     return [x, y];
   });
   const linePath = buildSmoothPath(coords);
+  const first = coords[0];
   const last = coords[coords.length - 1];
-  const areaPath = `${linePath} L ${w.toFixed(1)} ${h} L 0 ${h} Z`;
+  const areaPath = `${linePath} L ${last[0].toFixed(1)} ${h} L ${first[0].toFixed(1)} ${h} Z`;
 
   return (
     <div className="relative w-full" style={{ height }}>
@@ -248,7 +255,7 @@ function Sparkline({
       <span
         className="pointer-events-none absolute w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2"
         style={{
-          left: "100%",
+          left: `${(last[0] / w) * 100}%`,
           top: `${(last[1] / h) * 100}%`,
         }}
       >
@@ -310,7 +317,6 @@ function TachometerDial({
   connected: boolean;
   lang: string;
 }) {
-  const gradId = useId().replace(/:/g, "");
   const glowId = useId().replace(/:/g, "");
   const effectiveMax = Math.max(1000, maxRpm);
   const displayRpm = useAnimatedNumber(connected ? rpm : 0, connected);
@@ -319,7 +325,7 @@ function TachometerDial({
     targetRpm != null ? Math.min(1, Math.max(0, targetRpm / effectiveMax)) : null;
 
   const cx = 110;
-  const cy = 104;
+  const cy = 108;
   const r = 80;
   const startAngle = 140;
   const sweep = 260;
@@ -386,9 +392,12 @@ function TachometerDial({
   const rampingDelta =
     connected && targetRpm != null ? targetRpm - Math.round(displayRpm) : 0;
   const isRamping = Math.abs(rampingDelta) > 60;
-  const dashOffset = 100 - displayPct * 100;
   const displayDeg = startAngle + sweep * displayPct;
   const targetDeg = targetPct != null ? startAngle + sweep * targetPct : startAngle;
+
+  const segAccent = connected && displayPct > 0.002 ? arcSegmentPath(0, Math.min(displayPct, 0.625)) : "";
+  const segWarn = connected && displayPct > 0.625 ? arcSegmentPath(0.625, Math.min(displayPct, 0.8)) : "";
+  const segDanger = connected && displayPct > 0.8 ? arcSegmentPath(0.8, displayPct) : "";
 
   return (
     <div
@@ -397,15 +406,10 @@ function TachometerDial({
       aria-valuemax={effectiveMax}
       aria-valuenow={connected ? Math.round(displayRpm) : 0}
       aria-label={t(lang, "散热器风扇转速 (RPM)", "Cooler fan speed RPM")}
-      className="relative w-[224px] h-[200px] shrink-0 flex items-center justify-center select-none"
+      className="relative w-[224px] h-[206px] shrink-0 flex items-center justify-center select-none"
     >
-      <svg viewBox="0 0 220 196" className="w-full h-full overflow-visible">
+      <svg viewBox="0 0 220 202" className="w-full h-full overflow-visible">
         <defs>
-          <linearGradient id={gradId} x1="15%" y1="85%" x2="85%" y2="15%">
-            <stop offset="0%" stopColor="var(--sb-accent)" />
-            <stop offset="62%" stopColor="var(--sb-warn)" />
-            <stop offset="100%" stopColor="var(--sb-danger)" />
-          </linearGradient>
           <radialGradient id={glowId} cx="50%" cy="46%" r="54%">
             <stop offset="0%" stopColor={zoneColor} stopOpacity="0.22" />
             <stop offset="60%" stopColor={zoneColor} stopOpacity="0.06" />
@@ -518,32 +522,64 @@ function TachometerDial({
           />
         )}
 
-        {/* Soft bounded glow under active arc */}
-        {connected && displayPct > 0.002 && (
+        {/* Soft bounded glow under active segmented arcs */}
+        {segAccent && (
           <path
-            d={fullArcPath}
-            pathLength={100}
+            d={segAccent}
             fill="none"
-            stroke={`url(#${gradId})`}
+            stroke="var(--sb-accent)"
             strokeWidth="12.5"
             strokeLinecap="round"
-            strokeDasharray="100"
-            strokeDashoffset={dashOffset}
+            opacity="0.22"
+          />
+        )}
+        {segWarn && (
+          <path
+            d={segWarn}
+            fill="none"
+            stroke="var(--sb-warn)"
+            strokeWidth="12.5"
+            strokeLinecap="round"
+            opacity="0.22"
+          />
+        )}
+        {segDanger && (
+          <path
+            d={segDanger}
+            fill="none"
+            stroke="var(--sb-danger)"
+            strokeWidth="12.5"
+            strokeLinecap="round"
             opacity="0.22"
           />
         )}
 
-        {/* Active gradient progress arc */}
-        {connected && displayPct > 0.002 && (
+        {/* Active segmented progress arcs matching calibrated tick thresholds */}
+        {segAccent && (
           <path
-            d={fullArcPath}
-            pathLength={100}
+            d={segAccent}
             fill="none"
-            stroke={`url(#${gradId})`}
+            stroke="var(--sb-accent)"
             strokeWidth="7.5"
             strokeLinecap="round"
-            strokeDasharray="100"
-            strokeDashoffset={dashOffset}
+          />
+        )}
+        {segWarn && (
+          <path
+            d={segWarn}
+            fill="none"
+            stroke="var(--sb-warn)"
+            strokeWidth="7.5"
+            strokeLinecap="round"
+          />
+        )}
+        {segDanger && (
+          <path
+            d={segDanger}
+            fill="none"
+            stroke="var(--sb-danger)"
+            strokeWidth="7.5"
+            strokeLinecap="round"
           />
         )}
 
@@ -636,7 +672,12 @@ export const DashboardView: React.FC<Props> = ({
   tempUnit,
   historyCpu,
   historyGpu,
+  historyCpuTemp = [],
+  historyGpuTemp = [],
   historyRpm,
+  reconnecting = false,
+  conflictErr = null,
+  onDismissConflictErr,
   onSaveConfig,
   onRefreshStatus,
   onOverride,
@@ -653,6 +694,7 @@ export const DashboardView: React.FC<Props> = ({
   const [elevating, setElevating] = useState(false);
   const [customRpm, setCustomRpm] = useState<number>(2000);
   const [customDragging, setCustomDragging] = useState(false);
+  const customDraggingRef = useRef(false);
   const [showGearEditor, setShowGearEditor] = useState(false);
 
   const dev = status.device;
@@ -665,6 +707,7 @@ export const DashboardView: React.FC<Props> = ({
   const minRpm = caps?.min_rpm ?? 800;
   const maxRpm = caps?.max_rpm ?? 4000;
   const supportsStepless = caps?.supports_stepless_rpm ?? true;
+  const supportsFanOff = caps?.supports_fan_off !== false;
   const tel = status.telemetry;
   const ev = status.evaluation;
 
@@ -766,11 +809,54 @@ export const DashboardView: React.FC<Props> = ({
           </div>
           <button
             type="button"
+            disabled={reconnecting}
             onClick={onStopConflicts}
             className="sb-btn-secondary !h-8 !px-3 text-[11.5px]"
           >
+            <RefreshCw className={`w-3.5 h-3.5 ${reconnecting ? "animate-spin" : ""}`} />
             {t(lang, "释放占用并重连", "Release & Reconnect")}
           </button>
+        </div>
+      )}
+
+      {conflictErr && (
+        <div
+          role="alert"
+          className="rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-[12px]"
+          style={{
+            backgroundColor: "var(--sb-danger-soft)",
+            border: "1px solid var(--sb-danger-border)",
+            color: "var(--sb-danger)",
+          }}
+        >
+          <span className="min-w-0 truncate">
+            {t(lang, "释放占用失败：", "Failed to release conflict: ")}
+            {conflictErr}
+          </span>
+          {onDismissConflictErr && (
+            <button
+              type="button"
+              onClick={onDismissConflictErr}
+              className="text-[11px] font-medium px-2 h-6 rounded hover:opacity-80 cursor-pointer shrink-0"
+            >
+              {t(lang, "关闭", "Dismiss")}
+            </button>
+          )}
+        </div>
+      )}
+
+      {!dev.connected && dev.last_error && (
+        <div
+          className="rounded-xl px-4 py-2.5 text-[12px] sb-text-2"
+          style={{
+            backgroundColor: "var(--sb-panel-2)",
+            border: "1px solid var(--sb-border)",
+          }}
+        >
+          <span className="font-semibold" style={{ color: "var(--sb-warn)" }}>
+            {t(lang, "上次连接异常：", "Last connection error: ")}
+          </span>
+          <span className="sb-mono">{dev.last_error}</span>
         </div>
       )}
 
@@ -927,11 +1013,14 @@ export const DashboardView: React.FC<Props> = ({
               </button>
               <button
                 type="button"
+                disabled={reconnecting}
                 onClick={onReconnect}
                 className="sb-btn-secondary !h-8"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                {t(lang, "重新连接", "Reconnect")}
+                <RefreshCw className={`w-3.5 h-3.5 ${reconnecting ? "animate-spin" : ""}`} />
+                {reconnecting
+                  ? t(lang, "连接中...", "Connecting...")
+                  : t(lang, "重新连接", "Reconnect")}
               </button>
             </div>
           </div>
@@ -1019,7 +1108,11 @@ export const DashboardView: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            <div
+              className={`grid grid-cols-3 gap-2 ${
+                supportsFanOff ? "sm:grid-cols-6" : "sm:grid-cols-5"
+              }`}
+            >
               <button
                 type="button"
                 aria-pressed={!ev?.manual_override_active}
@@ -1067,7 +1160,7 @@ export const DashboardView: React.FC<Props> = ({
                 const activeBg = isMax ? "var(--sb-danger-soft)" : "var(--sb-accent-soft)";
                 const activeBorder = isMax ? "var(--sb-danger-border)" : "var(--sb-accent-border)";
                 const activeGlow = isMax
-                  ? "0 0 16px -4px rgba(244, 63, 94, 0.25)"
+                  ? "0 0 16px -4px var(--sb-danger-glow)"
                   : "0 0 16px -4px var(--sb-accent-glow)";
                 return (
                   <button
@@ -1115,43 +1208,45 @@ export const DashboardView: React.FC<Props> = ({
                 );
               })}
 
-              <button
-                type="button"
-                aria-pressed={
-                  ev?.manual_override_active && ev.resolved_action.cooling?.kind === "FanOff"
-                }
-                onClick={() => handleQuickGear("off")}
-                className="sb-gear-btn relative overflow-hidden h-[56px] px-2.5 rounded-[10px] text-left flex flex-col justify-center cursor-pointer"
-                style={
-                  ev?.manual_override_active &&
-                  ev.resolved_action.cooling?.kind === "FanOff"
-                    ? {
-                        backgroundColor: "var(--sb-panel-hover)",
-                        border: "1px solid var(--sb-border-strong)",
-                        color: "var(--sb-text)",
-                      }
-                    : {
-                        backgroundColor: "var(--sb-panel-2)",
-                        border: "1px solid var(--sb-border)",
-                        color: "var(--sb-text-2)",
-                      }
-                }
-              >
-                <span
-                  className="absolute top-0 left-0 right-0 h-[2.5px]"
-                  style={{
-                    backgroundColor:
-                      ev?.manual_override_active &&
-                      ev.resolved_action.cooling?.kind === "FanOff"
-                        ? "var(--sb-muted)"
-                        : "transparent",
-                  }}
-                />
-                <span className="text-[12.5px] font-semibold leading-tight">
-                  {t(lang, "停转", "Off")}
-                </span>
-                <span className="sb-mono text-[10px] sb-muted mt-1">0 RPM</span>
-              </button>
+              {supportsFanOff && (
+                <button
+                  type="button"
+                  aria-pressed={
+                    ev?.manual_override_active && ev.resolved_action.cooling?.kind === "FanOff"
+                  }
+                  onClick={() => handleQuickGear("off")}
+                  className="sb-gear-btn relative overflow-hidden h-[56px] px-2.5 rounded-[10px] text-left flex flex-col justify-center cursor-pointer"
+                  style={
+                    ev?.manual_override_active &&
+                    ev.resolved_action.cooling?.kind === "FanOff"
+                      ? {
+                          backgroundColor: "var(--sb-panel-hover)",
+                          border: "1px solid var(--sb-border-strong)",
+                          color: "var(--sb-text)",
+                        }
+                      : {
+                          backgroundColor: "var(--sb-panel-2)",
+                          border: "1px solid var(--sb-border)",
+                          color: "var(--sb-text-2)",
+                        }
+                  }
+                >
+                  <span
+                    className="absolute top-0 left-0 right-0 h-[2.5px]"
+                    style={{
+                      backgroundColor:
+                        ev?.manual_override_active &&
+                        ev.resolved_action.cooling?.kind === "FanOff"
+                          ? "var(--sb-muted)"
+                          : "transparent",
+                    }}
+                  />
+                  <span className="text-[12.5px] font-semibold leading-tight">
+                    {t(lang, "停转", "Off")}
+                  </span>
+                  <span className="sb-mono text-[10px] sb-muted mt-1">0 RPM</span>
+                </button>
+              )}
             </div>
 
             {/* Inline gear RPM customization drawer */}
@@ -1187,18 +1282,32 @@ export const DashboardView: React.FC<Props> = ({
                   max={maxRpm}
                   step={50}
                   value={Math.min(maxRpm, Math.max(minRpm, displaySliderRpm))}
-                  onPointerDown={() => setCustomDragging(true)}
+                  onPointerDown={(e) => {
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // ignore if unsupported
+                    }
+                    customDraggingRef.current = true;
+                    setCustomDragging(true);
+                  }}
                   onChange={(e) => {
                     const val = Number(e.target.value);
                     setCustomRpm(val);
-                    if (!customDragging) {
+                    if (!customDraggingRef.current) {
                       void handleCustomRpmCommit(val);
                     }
                   }}
                   onPointerUp={(e) => {
+                    if (!customDraggingRef.current) return;
                     const val = Number((e.target as HTMLInputElement).value);
+                    customDraggingRef.current = false;
                     setCustomDragging(false);
                     void handleCustomRpmCommit(val);
+                  }}
+                  onPointerCancel={() => {
+                    customDraggingRef.current = false;
+                    setCustomDragging(false);
                   }}
                   className="flex-1 min-w-0"
                   aria-label={t(lang, "自定义转速滑块", "Custom RPM slider")}
@@ -1211,7 +1320,12 @@ export const DashboardView: React.FC<Props> = ({
                     color: isFixedRpmActive ? "var(--sb-accent)" : "var(--sb-text)",
                   }}
                 >
-                  {Math.round(displaySliderRpm)} RPM
+                  {Math.round(
+                    isFixedRpmActive || customDragging
+                      ? displaySliderRpm
+                      : Math.min(maxRpm, Math.max(minRpm, displaySliderRpm)),
+                  )}{" "}
+                  RPM
                 </span>
               </div>
             )}
@@ -1312,12 +1426,26 @@ export const DashboardView: React.FC<Props> = ({
             </div>
           </div>
 
-          <Sparkline
-            data={historyCpu}
-            max={100}
-            stroke="var(--sb-accent)"
-            height={42}
-          />
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] sb-muted">
+              <span>
+                {historyCpuTemp.length >= 2
+                  ? t(lang, "温度趋势 (近 60 秒)", "Temp Trend (60s)")
+                  : t(lang, "占用率趋势 (近 60 秒)", "Load Trend (60s)")}
+              </span>
+              <span className="sb-mono">
+                {historyCpuTemp.length >= 2
+                  ? `0 – ${formatTemp(105, tempUnit)}`
+                  : "0 – 100%"}
+              </span>
+            </div>
+            <Sparkline
+              data={historyCpuTemp.length >= 2 ? historyCpuTemp : historyCpu}
+              max={historyCpuTemp.length >= 2 ? 105 : 100}
+              stroke={historyCpuTemp.length >= 2 ? cpuMeta.color : "var(--sb-accent)"}
+              height={42}
+            />
+          </div>
         </section>
 
         {/* GPU Card */}
@@ -1394,12 +1522,26 @@ export const DashboardView: React.FC<Props> = ({
             </div>
           </div>
 
-          <Sparkline
-            data={historyGpu}
-            max={100}
-            stroke="var(--sb-cyan)"
-            height={42}
-          />
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] sb-muted">
+              <span>
+                {historyGpuTemp.length >= 2
+                  ? t(lang, "温度趋势 (近 60 秒)", "Temp Trend (60s)")
+                  : t(lang, "占用率趋势 (近 60 秒)", "Load Trend (60s)")}
+              </span>
+              <span className="sb-mono">
+                {historyGpuTemp.length >= 2
+                  ? `0 – ${formatTemp(105, tempUnit)}`
+                  : "0 – 100%"}
+              </span>
+            </div>
+            <Sparkline
+              data={historyGpuTemp.length >= 2 ? historyGpuTemp : historyGpu}
+              max={historyGpuTemp.length >= 2 ? 105 : 100}
+              stroke={historyGpuTemp.length >= 2 ? gpuMeta.color : "var(--sb-cyan)"}
+              height={42}
+            />
+          </div>
         </section>
       </div>
 

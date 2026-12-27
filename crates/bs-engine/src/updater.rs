@@ -4,12 +4,15 @@ use serde::{Deserialize, Serialize};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
-    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 
 const GITHUB_API_HOST: &str = "api.github.com";
 const GITHUB_RELEASE_PATH: &str = "/repos/NexusNeo9527/sharkbox-rs/releases/latest";
+const GITHUB_ALLOWED_PREFIX: &str = "https://github.com/";
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateCheckResult {
@@ -23,20 +26,27 @@ pub struct UpdateCheckResult {
     pub published_at: Option<String>,
 }
 
-fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
+fn parse_semver(s: &str) -> Option<(u64, u64, u64, Option<String>)> {
     let trimmed = s.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed.split(['-', '+']).next()?;
+    let without_build = trimmed.split('+').next()?;
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) => (c, (!p.trim().is_empty()).then(|| p.trim().to_string())),
+        None => (without_build, None),
+    };
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
     let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    Some((major, minor, patch))
+    Some((major, minor, patch, pre))
 }
 
-/// Returns `true` if `latest` represents a strictly higher `(major, minor, patch)` than `current`.
+/// Returns `true` if `latest` represents a strictly higher version than `current`,
+/// treating stable releases as newer than pre-releases of the same `(major, minor, patch)`.
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
     match (parse_semver(current), parse_semver(latest)) {
-        (Some(cur), Some(lat)) => lat > cur,
+        (Some((cmaj, cmin, cpat, cpre)), Some((lmaj, lmin, lpat, lpre))) => {
+            (lmaj, lmin, lpat, lpre.is_none(), lpre) > (cmaj, cmin, cpat, cpre.is_none(), cpre)
+        }
         _ => false,
     }
 }
@@ -56,13 +66,22 @@ impl Drop for WinHttpHandle {
 fn fetch_latest_release_json(user_agent: &str) -> Result<String, String> {
     unsafe {
         let ua = HSTRING::from(user_agent);
-        let session = WinHttpOpen(
+        let mut session = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
             0,
         );
+        if session.is_null() {
+            session = WinHttpOpen(
+                PCWSTR(ua.as_ptr()),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            );
+        }
         if session.is_null() {
             return Err("WinHttpOpen failed".into());
         }
@@ -99,6 +118,22 @@ fn fetch_latest_release_json(user_agent: &str) -> Result<String, String> {
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())
             .map_err(|e| format!("WinHttpReceiveResponse failed: {e}"))?;
 
+        let mut status_code: u32 = 0;
+        let mut status_len = std::mem::size_of::<u32>() as u32;
+        if WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status_code as *mut _ as *mut c_void),
+            &mut status_len,
+            std::ptr::null_mut(),
+        )
+        .is_ok()
+            && !(200..300).contains(&status_code)
+        {
+            return Err(format!("GitHub HTTP {status_code}"));
+        }
+
         let mut body = Vec::new();
         loop {
             let mut avail = 0u32;
@@ -118,6 +153,9 @@ fn fetch_latest_release_json(user_agent: &str) -> Result<String, String> {
             .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
             if read == 0 {
                 break;
+            }
+            if body.len().saturating_add(read as usize) > MAX_RESPONSE_BYTES {
+                return Err("GitHub response exceeded maximum allowed size".into());
             }
             body.extend_from_slice(&chunk[..read as usize]);
         }
@@ -153,6 +191,7 @@ pub async fn check_github_latest_release(
     let release_url = json
         .get("html_url")
         .and_then(|v| v.as_str())
+        .filter(|u| u.starts_with(GITHUB_ALLOWED_PREFIX))
         .unwrap_or("https://github.com/NexusNeo9527/sharkbox-rs/releases")
         .to_string();
     let release_notes = json
@@ -177,6 +216,7 @@ pub async fn check_github_latest_release(
             let dl = asset
                 .get("browser_download_url")
                 .and_then(|v| v.as_str())
+                .filter(|u| u.starts_with(GITHUB_ALLOWED_PREFIX))
                 .map(|s| s.to_string());
             if name.ends_with(".msi") {
                 msi_download_url = dl;
@@ -250,6 +290,9 @@ mod tests {
         assert!(is_newer_version("0.1.0", "0.2.0"));
         assert!(is_newer_version("0.1.0", "v0.1.1"));
         assert!(is_newer_version("0.9.9", "1.0.0"));
+        assert!(is_newer_version("0.2.6-beta.1", "0.2.6"));
+        assert!(is_newer_version("0.2.6", "0.2.7-alpha.1"));
+        assert!(!is_newer_version("0.2.6", "0.2.6-beta.1"));
         assert!(!is_newer_version("0.2.0", "0.2.0"));
         assert!(!is_newer_version("0.2.0", "0.1.9"));
         assert!(!is_newer_version("0.2.0", "invalid"));

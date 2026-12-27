@@ -223,14 +223,14 @@ impl Default for AppConfig {
                 max_rpm_cap: None,
                 rgb_switch: None,
                 rgb_effect: None,
-                lcd_switch: Some(true),
+                lcd_switch: None,
             },
             battery_default: ProfileAction {
                 cooling: Some(CoolingAction::Gear(1)),
                 max_rpm_cap: Some(1600),
                 rgb_switch: Some(false),
                 rgb_effect: None,
-                lcd_switch: Some(true),
+                lcd_switch: None,
             },
             curves: vec![
                 FanCurve::quiet_preset(),
@@ -315,7 +315,23 @@ impl AppConfig {
 
     pub fn load_or_default(path: &PathBuf) -> Self {
         match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let backup = path.with_extension(format!("json.corrupt.{ts}"));
+                    let _ = std::fs::copy(path, &backup);
+                    tracing::warn!(
+                        err = %e,
+                        backup = %backup.display(),
+                        "corrupt config.json backed up; loading defaults"
+                    );
+                    Self::default()
+                }
+            },
             Err(_) => Self::default(),
         }
     }

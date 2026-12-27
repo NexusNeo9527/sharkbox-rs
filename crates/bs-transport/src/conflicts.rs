@@ -28,17 +28,16 @@ pub struct StopResult {
     pub error: Option<String>,
 }
 
-/// Detects running official Black Shark processes that can hold an exclusive BLE lock.
-pub fn detect_official_conflicts() -> Vec<ConflictingProcess> {
-    let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+/// Classifies conflicting official Black Shark processes from an existing process iterator
+/// without allocating a new `sysinfo::System`.
+pub fn detect_conflicts_from_processes<'a>(
+    procs: impl IntoIterator<Item = (u32, &'a str)>,
+) -> Vec<ConflictingProcess> {
     let mut found = Vec::new();
-
-    for (pid, proc_) in sys.processes() {
-        let name = proc_.name().to_string_lossy().to_string();
+    for (pid, name) in procs {
         if let Some(target) = CONFLICT_TARGETS
             .iter()
-            .find(|t| t.eq_ignore_ascii_case(&name))
+            .find(|t| t.eq_ignore_ascii_case(name))
         {
             let reason = if target.eq_ignore_ascii_case("Brb02Service.exe") {
                 "独占占用 BRB02 BLE GATT AE30 通道".to_string()
@@ -52,21 +51,47 @@ pub fn detect_official_conflicts() -> Vec<ConflictingProcess> {
                 "官方蓝牙代理进程".to_string()
             };
             found.push(ConflictingProcess {
-                pid: pid.as_u32(),
-                name,
+                pid,
+                name: name.to_string(),
                 reason,
             });
         }
     }
-
     found.sort_by_key(|c| c.pid);
     found
 }
 
+fn sort_conflicts_for_stop(conflicts: &mut [ConflictingProcess]) {
+    // Stop watchdog service first so it cannot respawn Brb02Service/Brb03Service.
+    conflicts.sort_by_key(|c| {
+        let prio = if c.name.eq_ignore_ascii_case("BlackSharkService.exe") {
+            0u8
+        } else if c.name.eq_ignore_ascii_case("BlackSharkEquipmentBox.exe") {
+            1u8
+        } else {
+            2u8
+        };
+        (prio, c.pid)
+    });
+}
+
+/// Detects running official Black Shark processes that can hold an exclusive BLE lock.
+pub fn detect_official_conflicts() -> Vec<ConflictingProcess> {
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let owned: Vec<(u32, String)> = sys
+        .processes()
+        .iter()
+        .map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().to_string()))
+        .collect();
+    detect_conflicts_from_processes(owned.iter().map(|(pid, n)| (*pid, n.as_str())))
+}
+
 /// Attempts to terminate user-session official Black Shark processes cleanly.
-/// For `BlackSharkService.exe`, attempts `sc.exe stop BlackSharkService` first.
+/// For `BlackSharkService.exe`, stops it first via `sc.exe stop BlackSharkService`.
 pub fn stop_official_conflicts() -> Vec<StopResult> {
-    let conflicts = detect_official_conflicts();
+    let mut conflicts = detect_official_conflicts();
+    sort_conflicts_for_stop(&mut conflicts);
     let mut results = Vec::new();
 
     for c in conflicts {
@@ -122,4 +147,24 @@ pub fn stop_official_conflicts() -> Vec<StopResult> {
     }
 
     results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stops_watchdog_service_before_child_processes() {
+        let mut found = detect_conflicts_from_processes([
+            (100, "Brb02Service.exe"),
+            (200, "chrome.exe"),
+            (300, "BlackSharkEquipmentBox.exe"),
+            (400, "BlackSharkService.exe"),
+        ]);
+        assert_eq!(found.len(), 3);
+        sort_conflicts_for_stop(&mut found);
+        assert_eq!(found[0].name, "BlackSharkService.exe");
+        assert_eq!(found[1].name, "BlackSharkEquipmentBox.exe");
+        assert_eq!(found[2].name, "Brb02Service.exe");
+    }
 }

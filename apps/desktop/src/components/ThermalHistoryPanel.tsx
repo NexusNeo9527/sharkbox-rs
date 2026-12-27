@@ -122,15 +122,30 @@ export const ThermalHistoryPanel: React.FC<Props> = ({ lang, tempUnit, maxRpm = 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const pollSeqRef = React.useRef(0);
 
   const poll = useCallback(async () => {
+    const seq = ++pollSeqRef.current;
     try {
       const res = await api.getThermalHistory(windowMins);
+      if (seq < pollSeqRef.current) return;
       setData(res);
+      setSelectedIds((prev) => {
+        const valid = new Set(res.sessions.map((s) => s.id));
+        const next = prev.filter((id) => valid.has(id));
+        return next.length === prev.length ? prev : next;
+      });
     } catch {
       // ignore transient error
     }
   }, [windowMins]);
+
+  useEffect(() => {
+    if (!confirmClear) return;
+    const tmr = setTimeout(() => setConfirmClear(false), 3000);
+    return () => clearTimeout(tmr);
+  }, [confirmClear]);
 
   useEffect(() => {
     void poll();
@@ -152,6 +167,11 @@ export const ThermalHistoryPanel: React.FC<Props> = ({ lang, tempUnit, maxRpm = 
   };
 
   const handleClearSessions = async () => {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    setConfirmClear(false);
     await api.clearThermalSessions();
     setSelectedIds([]);
     await poll();
@@ -166,7 +186,7 @@ export const ThermalHistoryPanel: React.FC<Props> = ({ lang, tempUnit, maxRpm = 
     a.href = url;
     a.download = "sharkbox-thermal-sessions.json";
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const toggleSelect = (id: string) => {
@@ -217,22 +237,28 @@ export const ThermalHistoryPanel: React.FC<Props> = ({ lang, tempUnit, maxRpm = 
 
   const buildAreaPath = (fn: (s: ThermalSample) => number | null, yFn: (v: number) => number) => {
     if (samples.length < 2) return "";
-    let firstIdx = -1;
-    let lastIdx = -1;
-    const pts: string[] = [];
+    const baseY = (H - PB).toFixed(1);
+    const segments: string[] = [];
+    let run: Array<[number, number]> = [];
+    const flush = () => {
+      if (run.length >= 2) {
+        const firstX = run[0][0].toFixed(1);
+        const lastX = run[run.length - 1][0].toFixed(1);
+        const pts = run.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" L ");
+        segments.push(`M ${firstX},${baseY} L ${pts} L ${lastX},${baseY} Z`);
+      }
+      run = [];
+    };
     samples.forEach((s, i) => {
       const v = fn(s);
-      if (v != null) {
-        if (firstIdx === -1) firstIdx = i;
-        lastIdx = i;
-        pts.push(`${xAt(i).toFixed(1)},${yFn(v).toFixed(1)}`);
+      if (v == null) {
+        flush();
+      } else {
+        run.push([xAt(i), yFn(v)]);
       }
     });
-    if (pts.length < 2 || firstIdx === -1 || lastIdx === -1) return "";
-    const firstX = xAt(firstIdx).toFixed(1);
-    const lastX = xAt(lastIdx).toFixed(1);
-    const baseY = (H - PB).toFixed(1);
-    return `M ${firstX},${baseY} L ${pts.join(" L ")} L ${lastX},${baseY} Z`;
+    flush();
+    return segments.join(" ");
   };
 
   const cpuPath = buildPath((s) => s.cpu_temp_c, yTemp);
@@ -314,8 +340,18 @@ export const ThermalHistoryPanel: React.FC<Props> = ({ lang, tempUnit, maxRpm = 
             className="w-full h-[236px] select-none"
             onPointerMove={(e) => {
               if (samples.length < 2) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const sx = ((e.clientX - rect.left) / rect.width) * W;
+              const svg = e.currentTarget;
+              const ctm = svg.getScreenCTM();
+              let sx: number;
+              if (ctm) {
+                const pt = svg.createSVGPoint();
+                pt.x = e.clientX;
+                pt.y = e.clientY;
+                sx = pt.matrixTransform(ctm.inverse()).x;
+              } else {
+                const rect = svg.getBoundingClientRect();
+                sx = ((e.clientX - rect.left) / rect.width) * W;
+              }
               const frac = Math.min(1, Math.max(0, (sx - PL) / (W - PL - PR)));
               setHoverIdx(Math.round(frac * (samples.length - 1)));
             }}
@@ -523,9 +559,20 @@ export const ThermalHistoryPanel: React.FC<Props> = ({ lang, tempUnit, maxRpm = 
               onClick={handleClearSessions}
               disabled={data.sessions.length === 0}
               className="sb-btn-secondary !h-8"
+              style={
+                confirmClear
+                  ? {
+                      color: "var(--sb-danger)",
+                      backgroundColor: "var(--sb-danger-soft)",
+                      borderColor: "var(--sb-danger-border)",
+                    }
+                  : undefined
+              }
             >
               <Trash2 className="w-3.5 h-3.5" />
-              {t(lang, "清空", "Clear")}
+              {confirmClear
+                ? t(lang, "确认清空?", "Confirm?")
+                : t(lang, "清空", "Clear")}
             </button>
           </div>
         </div>

@@ -7,6 +7,7 @@ use windows::Win32::Foundation::{CloseHandle, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
+use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -90,9 +91,15 @@ pub fn get_foreground_info() -> Option<ForegroundInfo> {
                     && win_rect.top <= mr.top
                     && win_rect.right >= mr.right
                     && win_rect.bottom >= mr.bottom;
-                // Exclude desktop shell windows (explorer/Shell) from fullscreen game detection
+                // Exclude desktop shell/lock/start windows from fullscreen game detection
                 let lower = process_name.to_ascii_lowercase();
-                if covers && lower != "explorer.exe" && lower != "shellexperiencehost.exe" {
+                if covers
+                    && lower != "explorer.exe"
+                    && lower != "shellexperiencehost.exe"
+                    && lower != "lockapp.exe"
+                    && lower != "searchhost.exe"
+                    && lower != "startmenuexperiencehost.exe"
+                {
                     is_fullscreen = true;
                 }
             }
@@ -182,6 +189,13 @@ pub fn scan_game_directories() -> Vec<String> {
     let mut found = Vec::new();
     for letter in b'C'..=b'Z' {
         let drive = format!("{}:\\", letter as char);
+        let wide: Vec<u16> = drive.encode_utf16().chain(std::iter::once(0)).collect();
+        // Skip network/disconnected/optical drives so scanning never hangs on dead mapped shares.
+        // DRIVE_REMOVABLE = 2, DRIVE_FIXED = 3
+        let dt = unsafe { GetDriveTypeW(windows::core::PCWSTR(wide.as_ptr())) };
+        if dt != 2 && dt != 3 {
+            continue;
+        }
         if !std::path::Path::new(&drive).exists() {
             continue;
         }

@@ -6,7 +6,7 @@ pub mod runtime;
 pub mod thermal_history;
 pub mod updater;
 
-pub use api::{build_router, serve_local_api};
+pub use api::{build_router, serve_local_api, serve_local_api_with_shutdown};
 pub use config::{AppConfig, ConfigError, GeneralSettings, LcdLayoutTemplate, LcdSlotConfig};
 pub use curve::{CurveEvaluator, FanCurve, SensorSource};
 pub use rules::{

@@ -2,13 +2,14 @@
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use bs_engine::{
-    serve_local_api, AppConfig, CoolingAction, EngineHandle, EngineStatus, LcdLayoutRequest,
-    LcdWallpaperRequest, OverrideRequest, ProfileAction, RuleEvaluationResult, SimulationInput,
-    ThermalHistoryResponse, UpdateCheckResult,
+    serve_local_api_with_shutdown, AppConfig, CoolingAction, EngineHandle, EngineStatus,
+    LcdLayoutRequest, LcdWallpaperRequest, OverrideRequest, ProfileAction, RuleEvaluationResult,
+    SimulationInput, ThermalHistoryResponse, UpdateCheckResult,
 };
 use bs_protocol::{DecorativeLightConfig, GearLightConfig, RgbEffectConfig};
 use bs_telemetry::{HardwareSpecs, RunningProcess};
@@ -16,7 +17,7 @@ use bs_transport::{DiscoveredCooler, DriverDescriptor, GearPreset, StopResult};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, State, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tracing::{info, warn};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -37,12 +38,14 @@ use windows::Win32::UI::Shell::{
     FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassW,
     TranslateMessage, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
-    WINDOW_EX_STYLE, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WINDOW_EX_STYLE, WM_APP, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 struct SingleInstanceGuard(Arc<Mutex<Option<isize>>>);
+
+struct ApiShutdown(Arc<tokio::sync::Notify>);
 
 impl SingleInstanceGuard {
     fn release(&self) {
@@ -105,6 +108,47 @@ fn notify_existing_instance(port: u16) {
 }
 
 static EVENT_CTX: OnceLock<(EngineHandle, tokio::runtime::Handle)> = OnceLock::new();
+static EVENT_HWND: AtomicIsize = AtomicIsize::new(0);
+static HOTKEYS_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+const WM_SYNC_HOTKEYS: u32 = WM_APP + 1;
+const HOTKEY_SPECS: [(i32, u32); 5] = [
+    (100, 0x30), // Ctrl+Alt+0 -> Auto
+    (101, 0x31), // Ctrl+Alt+1 -> Gear 1
+    (102, 0x32), // Ctrl+Alt+2 -> Gear 2
+    (103, 0x33), // Ctrl+Alt+3 -> Gear 3
+    (104, 0x34), // Ctrl+Alt+4 -> Gear 4
+];
+
+unsafe fn sync_hotkeys(hwnd: HWND, enabled: bool) {
+    let currently = HOTKEYS_REGISTERED.load(Ordering::SeqCst);
+    if enabled && !currently {
+        let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+        for (id, vk) in HOTKEY_SPECS {
+            if let Err(e) = RegisterHotKey(hwnd, id, mods, vk) {
+                warn!(hotkey_id = id, err = %e, "global hotkey registration skipped");
+            }
+        }
+        HOTKEYS_REGISTERED.store(true, Ordering::SeqCst);
+        info!("global hotkeys registered");
+    } else if !enabled && currently {
+        for (id, _) in HOTKEY_SPECS {
+            let _ = UnregisterHotKey(hwnd, id);
+        }
+        HOTKEYS_REGISTERED.store(false, Ordering::SeqCst);
+        info!("global hotkeys unregistered");
+    }
+}
+
+fn request_sync_hotkeys(enabled: bool) {
+    let raw = EVENT_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let hwnd = HWND(raw as *mut core::ffi::c_void);
+            let _ = PostMessageW(hwnd, WM_SYNC_HOTKEYS, WPARAM(enabled as usize), LPARAM(0));
+        }
+    }
+}
 
 unsafe extern "system" fn hidden_wnd_proc(
     hwnd: HWND,
@@ -113,6 +157,10 @@ unsafe extern "system" fn hidden_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SYNC_HOTKEYS => {
+            sync_hotkeys(hwnd, wparam.0 != 0);
+            LRESULT(0)
+        }
         WM_HOTKEY => {
             if let Some((engine, rt)) = EVENT_CTX.get() {
                 let id = wparam.0 as i32;
@@ -156,9 +204,8 @@ unsafe extern "system" fn hidden_wnd_proc(
                 let eng = engine.clone();
                 match event {
                     PBT_APMSUSPEND => {
-                        rt.spawn(async move {
-                            eng.handle_system_suspend().await;
-                        });
+                        // Dedicated OS event thread (not a Tokio worker); block briefly so fan-off transmits before sleep.
+                        rt.block_on(eng.handle_system_suspend());
                     }
                     PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
                         rt.spawn(async move {
@@ -174,11 +221,15 @@ unsafe extern "system" fn hidden_wnd_proc(
     }
 }
 
-fn spawn_win32_event_window(engine: EngineHandle, rt: tokio::runtime::Handle) {
+fn spawn_win32_event_window(
+    engine: EngineHandle,
+    rt: tokio::runtime::Handle,
+    initial_hotkeys_enabled: bool,
+) {
     let _ = EVENT_CTX.set((engine, rt));
     let _ = std::thread::Builder::new()
         .name("sb-win32-events".into())
-        .spawn(|| unsafe {
+        .spawn(move || unsafe {
             let hinst = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
             let class_name = w!("SharkBoxRS_HiddenEventWindow");
             let wc = WNDCLASSW {
@@ -208,29 +259,17 @@ fn spawn_win32_event_window(engine: EngineHandle, rt: tokio::runtime::Handle) {
                 return;
             };
 
-            let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-            let keys: [(i32, u32); 5] = [
-                (100, 0x30), // Ctrl+Alt+0 -> Auto
-                (101, 0x31), // Ctrl+Alt+1 -> Gear 1
-                (102, 0x32), // Ctrl+Alt+2 -> Gear 2
-                (103, 0x33), // Ctrl+Alt+3 -> Gear 3
-                (104, 0x34), // Ctrl+Alt+4 -> Gear 4
-            ];
-            for (id, vk) in keys {
-                if let Err(e) = RegisterHotKey(hwnd, id, mods, vk) {
-                    warn!(hotkey_id = id, err = %e, "global hotkey registration skipped");
-                }
-            }
+            EVENT_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+            sync_hotkeys(hwnd, initial_hotkeys_enabled);
 
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+            while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
 
-            for (id, _) in keys {
-                let _ = UnregisterHotKey(hwnd, id);
-            }
+            sync_hotkeys(hwnd, false);
+            EVENT_HWND.store(0, Ordering::SeqCst);
         });
 }
 
@@ -320,8 +359,114 @@ async fn connect_device(
     Ok(OkResponse { ok: true })
 }
 
+static EXPLICIT_EXIT: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy)]
+struct MainWindowGeometry {
+    x: i32,
+    y: i32,
+    width: f64,
+    height: f64,
+}
+
+static MAIN_LAST_GEOM: OnceLock<Mutex<Option<MainWindowGeometry>>> = OnceLock::new();
+static WIDGET_LAST_POS: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
+
+fn main_last_geom() -> &'static Mutex<Option<MainWindowGeometry>> {
+    MAIN_LAST_GEOM.get_or_init(|| Mutex::new(None))
+}
+
+fn widget_last_pos() -> &'static Mutex<Option<(i32, i32)>> {
+    WIDGET_LAST_POS.get_or_init(|| Mutex::new(None))
+}
+
+fn save_main_window_geometry(w: &tauri::Window) {
+    if w.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let (Ok(pos), Ok(size)) = (w.outer_position(), w.inner_size()) else {
+        return;
+    };
+    let scale = w.scale_factor().unwrap_or(1.0).max(0.5);
+    let width = size.width as f64 / scale;
+    let height = size.height as f64 / scale;
+    if pos.x > -10000 && pos.y > -10000 && width >= 980.0 && height >= 640.0 {
+        if let Ok(mut g) = main_last_geom().lock() {
+            *g = Some(MainWindowGeometry {
+                x: pos.x,
+                y: pos.y,
+                width,
+                height,
+            });
+        }
+    }
+}
+
+fn save_widget_position(pos: tauri::PhysicalPosition<i32>) {
+    if pos.x > -10000 && pos.y > -10000 {
+        if let Ok(mut g) = widget_last_pos().lock() {
+            *g = Some((pos.x, pos.y));
+        }
+    }
+}
+
+fn ensure_main_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(w);
+    }
+
+    let saved = main_last_geom().lock().ok().and_then(|g| *g);
+    let built = match saved {
+        Some(geom) => WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            .title("SharkBox RS")
+            .min_inner_size(980.0, 640.0)
+            .resizable(true)
+            .inner_size(geom.width, geom.height)
+            .visible(false)
+            .build(),
+        None => WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            .title("SharkBox RS")
+            .min_inner_size(980.0, 640.0)
+            .resizable(true)
+            .inner_size(1200.0, 780.0)
+            .center()
+            .build(),
+    };
+
+    match built {
+        Ok(w) => {
+            if let Some(geom) = saved {
+                let _ = w.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+                    geom.x, geom.y,
+                )));
+                let _ = w.show();
+            }
+            let _ = w.set_focus();
+            Ok(w)
+        }
+        Err(e) => {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+                Ok(w)
+            } else {
+                Err(e.to_string())
+            }
+        }
+    }
+}
+
 fn position_mini_widget(w: &tauri::WebviewWindow) {
-    if let Ok(Some(mon)) = w.current_monitor().or_else(|_| w.primary_monitor()) {
+    if let Some(mon) = w
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| w.primary_monitor().ok().flatten())
+    {
         let size = mon.size();
         let pos = mon.position();
         let scale = mon.scale_factor();
@@ -332,6 +477,61 @@ fn position_mini_widget(w: &tauri::WebviewWindow) {
         let x = pos.x + (size.width as i32 - ww - margin_r).max(0);
         let y = pos.y + (size.height as i32 - wh - margin_b).max(0);
         let _ = w.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    }
+}
+
+fn ensure_mini_widget(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(w) = app.get_webview_window("widget") {
+        let _ = w.show();
+        let _ = w.set_always_on_top(true);
+        let _ = w.emit("widget-visibility", true);
+        return Ok(w);
+    }
+
+    let built = WebviewWindowBuilder::new(
+        app,
+        "widget",
+        WebviewUrl::App("index.html?view=widget".into()),
+    )
+    .title("SharkBox RS Mini")
+    .inner_size(264.0, 118.0)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(true)
+    .visible(false)
+    .build();
+
+    let w = match built {
+        Ok(w) => w,
+        Err(e) => {
+            if let Some(existing) = app.get_webview_window("widget") {
+                existing
+            } else {
+                return Err(e.to_string());
+            }
+        }
+    };
+
+    let saved = widget_last_pos().lock().ok().and_then(|g| *g);
+    if let Some((x, y)) = saved {
+        let _ = w.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    } else {
+        position_mini_widget(&w);
+    }
+    let _ = w.show();
+    let _ = w.set_always_on_top(true);
+    let _ = w.emit("widget-visibility", true);
+    Ok(w)
+}
+
+fn destroy_mini_widget(app: &tauri::AppHandle) {
+    if let Some(wg) = app.get_webview_window("widget") {
+        if let Ok(pos) = wg.outer_position() {
+            save_widget_position(pos);
+        }
+        let _ = wg.destroy();
     }
 }
 
@@ -362,19 +562,15 @@ async fn toggle_mini_widget(
     app: tauri::AppHandle,
     visible: Option<bool>,
 ) -> Result<bool, String> {
-    let w = app
+    let cur = app
         .get_webview_window("widget")
-        .ok_or_else(|| "mini widget window not found".to_string())?;
-    let cur = w.is_visible().unwrap_or(false);
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
     let next = visible.unwrap_or(!cur);
     if next {
-        if !cur {
-            position_mini_widget(&w);
-        }
-        let _ = w.show();
-        let _ = w.set_always_on_top(true);
+        ensure_mini_widget(&app)?;
     } else {
-        let _ = w.hide();
+        destroy_mini_widget(&app);
     }
     Ok(next)
 }
@@ -399,7 +595,11 @@ impl Drop for ComStaGuard {
 const HRESULT_ERROR_CANCELLED: i32 = 0x8007_04C7u32 as i32;
 
 #[tauri::command]
-async fn pick_executable_files(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+async fn pick_executable_files(
+    app: tauri::AppHandle,
+    engine: State<'_, EngineHandle>,
+) -> Result<Vec<String>, String> {
+    let is_en = engine.get_config().await.general.language == "en-US";
     let owner_raw = app
         .get_webview_window("main")
         .and_then(|w| w.hwnd().ok())
@@ -414,22 +614,34 @@ async fn pick_executable_files(app: tauri::AppHandle) -> Result<Vec<String>, Str
                     let _guard = hr.is_ok().then_some(ComStaGuard);
                     let dialog: IFileOpenDialog =
                         CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-                            .map_err(|e| format!("无法打开文件选择对话框: {e}"))?;
+                            .map_err(|e| format!("Failed to open file dialog: {e}"))?;
                     let opts = FOS_FORCEFILESYSTEM
                         | FOS_FILEMUSTEXIST
                         | FOS_ALLOWMULTISELECT
                         | FOS_NOCHANGEDIR;
                     dialog.SetOptions(opts).map_err(|e| e.to_string())?;
                     dialog
-                        .SetTitle(w!("选择要匹配的程序 (.exe)"))
+                        .SetTitle(if is_en {
+                            w!("Select executables to match (.exe)")
+                        } else {
+                            w!("选择要匹配的程序 (.exe)")
+                        })
                         .map_err(|e| e.to_string())?;
                     let filters = [
                         COMDLG_FILTERSPEC {
-                            pszName: w!("可执行程序 (*.exe)"),
+                            pszName: if is_en {
+                                w!("Executable (*.exe)")
+                            } else {
+                                w!("可执行程序 (*.exe)")
+                            },
                             pszSpec: w!("*.exe"),
                         },
                         COMDLG_FILTERSPEC {
-                            pszName: w!("所有文件 (*.*)"),
+                            pszName: if is_en {
+                                w!("All Files (*.*)")
+                            } else {
+                                w!("所有文件 (*.*)")
+                            },
                             pszSpec: w!("*.*"),
                         },
                     ];
@@ -474,7 +686,11 @@ async fn pick_executable_files(app: tauri::AppHandle) -> Result<Vec<String>, Str
 }
 
 #[tauri::command]
-async fn pick_game_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+async fn pick_game_folder(
+    app: tauri::AppHandle,
+    engine: State<'_, EngineHandle>,
+) -> Result<Option<String>, String> {
+    let is_en = engine.get_config().await.general.language == "en-US";
     let owner_raw = app
         .get_webview_window("main")
         .and_then(|w| w.hwnd().ok())
@@ -489,14 +705,18 @@ async fn pick_game_folder(app: tauri::AppHandle) -> Result<Option<String>, Strin
                     let _guard = hr.is_ok().then_some(ComStaGuard);
                     let dialog: IFileOpenDialog =
                         CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-                            .map_err(|e| format!("无法打开文件夹选择对话框: {e}"))?;
+                            .map_err(|e| format!("Failed to open folder dialog: {e}"))?;
                     let opts = FOS_FORCEFILESYSTEM
                         | FOS_PICKFOLDERS
                         | FOS_PATHMUSTEXIST
                         | FOS_NOCHANGEDIR;
                     dialog.SetOptions(opts).map_err(|e| e.to_string())?;
                     dialog
-                        .SetTitle(w!("选择游戏或程序所在文件夹"))
+                        .SetTitle(if is_en {
+                            w!("Select game or application folder")
+                        } else {
+                            w!("选择游戏或程序所在文件夹")
+                        })
                         .map_err(|e| e.to_string())?;
                     let owner = owner_raw
                         .map(|r| HWND(r as *mut core::ffi::c_void))
@@ -529,11 +749,7 @@ async fn pick_game_folder(app: tauri::AppHandle) -> Result<Option<String>, Strin
 
 #[tauri::command]
 async fn show_main_window(app: tauri::AppHandle) -> Result<OkResponse, String> {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    ensure_main_window(&app)?;
     Ok(OkResponse { ok: true })
 }
 
@@ -638,15 +854,19 @@ async fn restart_as_admin(
     app: tauri::AppHandle,
     engine: State<'_, EngineHandle>,
     instance_guard: State<'_, SingleInstanceGuard>,
+    api_shutdown: State<'_, ApiShutdown>,
 ) -> Result<OkResponse, String> {
     tokio::task::spawn_blocking(bs_engine::relaunch_as_admin)
         .await
         .map_err(|e| e.to_string())??;
+    api_shutdown.0.notify_waiters();
     engine.disconnect_device().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
     instance_guard.release();
+    EXPLICIT_EXIT.store(true, Ordering::SeqCst);
     let app_exit = app.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
         app_exit.exit(0);
     });
     Ok(OkResponse { ok: true })
@@ -681,24 +901,57 @@ fn quick_gear_override(handle: &EngineHandle, gear: Option<u8>) {
     });
 }
 
-fn format_tray_tooltip(st: &EngineStatus) -> String {
+fn quick_fan_off_override(handle: &EngineHandle) {
+    let h = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        h.apply_override(OverrideRequest {
+            clear: Some(false),
+            action: Some(ProfileAction {
+                cooling: Some(CoolingAction::FanOff),
+                ..Default::default()
+            }),
+            mode: Some("until_rule_change".into()),
+            minutes: None,
+        })
+        .await;
+    });
+}
+
+fn format_tray_temp(c: f32, temp_unit: &str) -> String {
+    if temp_unit == "F" {
+        format!("{:.0}°F", c * 9.0 / 5.0 + 32.0)
+    } else {
+        format!("{:.0}°C", c)
+    }
+}
+
+fn format_tray_tooltip(st: &EngineStatus, lang: &str, temp_unit: &str) -> String {
+    let is_en = lang == "en-US";
     if !st.device.connected {
-        return "SharkBox RS · 散热器未连接".to_string();
+        return if is_en {
+            "SharkBox RS · Cooler Disconnected".to_string()
+        } else {
+            "SharkBox RS · 散热器未连接".to_string()
+        };
     }
     let mut parts = Vec::new();
     if let Some(ref tel) = st.telemetry {
         if let Some(c) = tel.cpu_temp_c {
-            parts.push(format!("CPU {:.0}°C", c));
+            parts.push(format!("CPU {}", format_tray_temp(c, temp_unit)));
         }
         if let Some(g) = tel.gpu_temp_c {
-            parts.push(format!("GPU {:.0}°C", g));
+            parts.push(format!("GPU {}", format_tray_temp(g, temp_unit)));
         }
     }
     if let Some(rpm) = st.device.current_rpm {
         parts.push(format!("{rpm} RPM"));
     }
     if parts.is_empty() {
-        "SharkBox RS · 已连接".to_string()
+        if is_en {
+            "SharkBox RS · Connected".to_string()
+        } else {
+            "SharkBox RS · 已连接".to_string()
+        }
     } else {
         format!("SharkBox RS · {}", parts.join(" | "))
     }
@@ -726,44 +979,62 @@ fn main() {
         .init();
 
     let engine = EngineHandle::new(cfg_path);
+    let api_shutdown = Arc::new(tokio::sync::Notify::new());
+    let api_shutdown_bg = Arc::clone(&api_shutdown);
     let engine_bg = engine.clone();
     let engine_api = engine.clone();
     let engine_tray = engine.clone();
     let engine_tooltip = engine.clone();
     let engine_show = engine.clone();
     let engine_events = engine.clone();
+    let engine_hotkeys = engine.clone();
     let engine_close = engine.clone();
     let engine_widget_init = engine.clone();
 
     tauri::Builder::default()
         .manage(instance_guard)
+        .manage(ApiShutdown(api_shutdown))
         .manage(engine)
         .setup(move |app| {
             let show_widget_init = tauri::async_runtime::block_on(async {
                 engine_widget_init.get_config().await.general.show_mini_widget_on_startup
             });
-            // Always center main window on startup (and before first restore from --minimized).
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.center();
-                if start_minimized {
-                    let _ = w.hide();
+            // Create windows lazily: skip WebView2 creation entirely on --minimized startup.
+            if !start_minimized {
+                if let Err(e) = ensure_main_window(app.handle()) {
+                    warn!("failed to create main window: {e}");
                 }
             }
             if show_widget_init {
-                if let Some(wg) = app.get_webview_window("widget") {
-                    position_mini_widget(&wg);
-                    let _ = wg.show();
-                    let _ = wg.set_always_on_top(true);
+                if let Err(e) = ensure_mini_widget(app.handle()) {
+                    warn!("failed to create mini widget: {e}");
                 }
             }
 
             // Spawn background engine + local HTTP API + Win32 sleep/hotkey listener.
             tauri::async_runtime::spawn(async move {
-                let port = engine_api.get_config().await.general.api_port;
+                let gen_cfg = engine_api.get_config().await.general;
+                let port = gen_cfg.api_port;
+                let initial_hotkeys = gen_cfg.global_hotkeys_enabled;
                 let _bg = engine_bg.spawn_background();
-                spawn_win32_event_window(engine_events, tokio::runtime::Handle::current());
-                if let Err(e) = serve_local_api(engine_api, port).await {
+                spawn_win32_event_window(
+                    engine_events,
+                    tokio::runtime::Handle::current(),
+                    initial_hotkeys,
+                );
+                if let Err(e) = serve_local_api_with_shutdown(engine_api, port, api_shutdown_bg).await
+                {
                     warn!("local HTTP API exited: {e}");
+                }
+            });
+
+            // Dynamically register/unregister global hotkeys when config toggles.
+            tauri::async_runtime::spawn(async move {
+                let notifier = engine_hotkeys.hotkeys_notifier();
+                loop {
+                    notifier.notified().await;
+                    let enabled = engine_hotkeys.get_config().await.general.global_hotkeys_enabled;
+                    request_sync_hotkeys(enabled);
                 }
             });
 
@@ -773,50 +1044,105 @@ fn main() {
                 let notifier = engine_show.show_window_notifier();
                 loop {
                     notifier.notified().await;
-                    if let Some(w) = show_handle.get_webview_window("main") {
-                        let _ = w.unminimize();
-                        let _ = w.show();
-                        let _ = w.set_focus();
+                    if let Err(e) = ensure_main_window(&show_handle) {
+                        warn!("failed to show main window: {e}");
                     }
                 }
             });
 
             // System tray menu
-            let show_i = MenuItem::with_id(app, "show", "显示主界面", true, None::<&str>)?;
-            let widget_i = MenuItem::with_id(app, "widget", "显示/隐藏悬浮窗", true, None::<&str>)?;
+            let is_en_init = initial_cfg.general.language == "en-US";
+            let show_i = MenuItem::with_id(
+                app,
+                "show",
+                if is_en_init { "Open Main Window" } else { "显示主界面" },
+                true,
+                None::<&str>,
+            )?;
+            let widget_i = MenuItem::with_id(
+                app,
+                "widget",
+                if is_en_init { "Toggle Mini Widget" } else { "显示/隐藏悬浮窗" },
+                true,
+                None::<&str>,
+            )?;
             let sep1 = PredefinedMenuItem::separator(app)?;
-            let auto_i = MenuItem::with_id(app, "auto", "自动规则模式", true, None::<&str>)?;
-            let g1_i = MenuItem::with_id(app, "gear1", "1档 低噪 (1200 RPM)", true, None::<&str>)?;
-            let g2_i = MenuItem::with_id(app, "gear2", "2档 平衡 (2134 RPM)", true, None::<&str>)?;
-            let g3_i = MenuItem::with_id(app, "gear3", "3档 强效 (3067 RPM)", true, None::<&str>)?;
-            let g4_i = MenuItem::with_id(app, "gear4", "4档 超频 (3534 RPM)", true, None::<&str>)?;
+            let auto_i = MenuItem::with_id(
+                app,
+                "auto",
+                if is_en_init { "Auto Rules" } else { "自动规则模式" },
+                true,
+                None::<&str>,
+            )?;
+            let g1_i = MenuItem::with_id(
+                app,
+                "gear1",
+                if is_en_init { "Gear 1 Quiet (1200 RPM)" } else { "1档 低噪 (1200 RPM)" },
+                true,
+                None::<&str>,
+            )?;
+            let g2_i = MenuItem::with_id(
+                app,
+                "gear2",
+                if is_en_init { "Gear 2 Balanced (2134 RPM)" } else { "2档 平衡 (2134 RPM)" },
+                true,
+                None::<&str>,
+            )?;
+            let g3_i = MenuItem::with_id(
+                app,
+                "gear3",
+                if is_en_init { "Gear 3 High (3067 RPM)" } else { "3档 强效 (3067 RPM)" },
+                true,
+                None::<&str>,
+            )?;
+            let g4_i = MenuItem::with_id(
+                app,
+                "gear4",
+                if is_en_init { "Gear 4 Max (3534 RPM)" } else { "4档 超频 (3534 RPM)" },
+                true,
+                None::<&str>,
+            )?;
+            let off_i = MenuItem::with_id(
+                app,
+                "off",
+                if is_en_init { "Fan Off (0 RPM)" } else { "停转 (0 RPM)" },
+                true,
+                None::<&str>,
+            )?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let quit_i = MenuItem::with_id(app, "quit", "退出 SharkBox RS", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(
+                app,
+                "quit",
+                if is_en_init { "Quit SharkBox RS" } else { "退出 SharkBox RS" },
+                true,
+                None::<&str>,
+            )?;
             let menu = Menu::with_items(
                 app,
-                &[&show_i, &widget_i, &sep1, &auto_i, &g1_i, &g2_i, &g3_i, &g4_i, &sep2, &quit_i],
+                &[
+                    &show_i, &widget_i, &sep1, &auto_i, &g1_i, &g2_i, &g3_i, &g4_i, &off_i,
+                    &sep2, &quit_i,
+                ],
             )?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("SharkBox RS · 初始化中...")
+                .tooltip(if is_en_init {
+                    "SharkBox RS · Starting..."
+                } else {
+                    "SharkBox RS · 初始化中..."
+                })
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
+                        if let Err(e) = ensure_main_window(app) {
+                            warn!("failed to open main window from tray: {e}");
                         }
                     }
                     "widget" => {
-                        if let Some(wg) = app.get_webview_window("widget") {
-                            if wg.is_visible().unwrap_or(false) {
-                                let _ = wg.hide();
-                            } else {
-                                position_mini_widget(&wg);
-                                let _ = wg.show();
-                                let _ = wg.set_always_on_top(true);
-                            }
+                        if app.get_webview_window("widget").is_some() {
+                            destroy_mini_widget(app);
+                        } else if let Err(e) = ensure_mini_widget(app) {
+                            warn!("failed to open mini widget from tray: {e}");
                         }
                     }
                     "auto" => quick_gear_override(&engine_tray, None),
@@ -824,25 +1150,34 @@ fn main() {
                     "gear2" => quick_gear_override(&engine_tray, Some(2)),
                     "gear3" => quick_gear_override(&engine_tray, Some(3)),
                     "gear4" => quick_gear_override(&engine_tray, Some(4)),
+                    "off" => quick_fan_off_override(&engine_tray),
                     "quit" => {
                         info!("quitting SharkBox RS via tray menu");
-                        app.exit(0);
+                        EXPLICIT_EXIT.store(true, Ordering::SeqCst);
+                        let h = engine_tray.clone();
+                        let app_handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            h.finalize_active_session().await;
+                            app_handle.exit(0);
+                        });
                     }
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } = event
-                    {
-                        if let Some(w) = tray.app_handle().get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
+                        if let Err(e) = ensure_main_window(tray.app_handle()) {
+                            warn!("failed to open main window from tray icon: {e}");
                         }
                     }
+                    _ => {}
                 });
 
             if let Some(icon) = app.default_window_icon() {
@@ -850,32 +1185,67 @@ fn main() {
             }
             let tray = tray_builder.build(app)?;
 
-            // Dynamic tray tooltip & gear RPM menu updater (every 2s).
+            // Dynamic tray tooltip, active indicator & localized menu updater (every 2s).
             let gear_items = [g1_i.clone(), g2_i.clone(), g3_i.clone(), g4_i.clone()];
             tauri::async_runtime::spawn(async move {
                 let mut last_tip = String::new();
-                let mut last_gears: Vec<(u8, u16)> = Vec::new();
+                let mut last_menu_sig: (String, Vec<(u8, u16)>, String) =
+                    (String::new(), Vec::new(), String::new());
                 loop {
+                    let cfg = engine_tooltip.get_config().await;
+                    let lang = cfg.general.language;
+                    let temp_unit = cfg.general.temp_unit;
+                    let is_en = lang == "en-US";
                     let st = engine_tooltip.status().await;
-                    let tip = format_tray_tooltip(&st);
+
+                    let tip = format_tray_tooltip(&st, &lang, &temp_unit);
                     if tip != last_tip {
                         let _ = tray.set_tooltip(Some(&tip));
                         last_tip = tip;
                     }
+
+                    let active_key = match st.evaluation.as_ref() {
+                        Some(ev) if ev.manual_override_active => {
+                            match ev.resolved_action.cooling.as_ref() {
+                                Some(CoolingAction::Gear(g)) => format!("g{g}"),
+                                Some(CoolingAction::FanOff) => "off".to_string(),
+                                _ => "manual".to_string(),
+                            }
+                        }
+                        _ => "auto".to_string(),
+                    };
                     let cur_gears: Vec<(u8, u16)> =
                         st.effective_gears.iter().map(|g| (g.gear, g.rpm)).collect();
-                    if !cur_gears.is_empty() && cur_gears != last_gears {
+                    let cur_sig = (lang.clone(), cur_gears.clone(), active_key.clone());
+                    if cur_sig != last_menu_sig {
+                        let mark = |k: &str| if active_key == k { "● " } else { "" };
+                        let _ = show_i.set_text(if is_en { "Open Main Window" } else { "显示主界面" });
+                        let _ = widget_i.set_text(if is_en { "Toggle Mini Widget" } else { "显示/隐藏悬浮窗" });
+                        let _ = auto_i.set_text(format!(
+                            "{}{}",
+                            mark("auto"),
+                            if is_en { "Auto Rules" } else { "自动规则模式" }
+                        ));
                         for g in &st.effective_gears {
                             if let Some(item) =
                                 gear_items.get((g.gear.saturating_sub(1)) as usize)
                             {
-                                let _ = item.set_text(format!(
-                                    "{}档 {} ({} RPM)",
-                                    g.gear, g.label_zh, g.rpm
-                                ));
+                                let prefix = mark(&format!("g{}", g.gear));
+                                let text = if is_en {
+                                    format!("{prefix}Gear {} {} ({} RPM)", g.gear, g.label_en, g.rpm)
+                                } else {
+                                    format!("{prefix}{}档 {} ({} RPM)", g.gear, g.label_zh, g.rpm)
+                                };
+                                let _ = item.set_text(text);
                             }
                         }
-                        last_gears = cur_gears;
+                        let _ = off_i.set_text(format!(
+                            "{}{}",
+                            mark("off"),
+                            if is_en { "Fan Off (0 RPM)" } else { "停转 (0 RPM)" }
+                        ));
+                        let _ = quit_i.set_text(if is_en { "Quit SharkBox RS" } else { "退出 SharkBox RS" });
+                        last_menu_sig = cur_sig;
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
@@ -886,18 +1256,27 @@ fn main() {
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "widget" {
-                    api.prevent_close();
-                    let _ = window.hide();
+                    if let Ok(pos) = window.outer_position() {
+                        save_widget_position(pos);
+                    }
                     return;
                 }
                 let close_to_tray = tauri::async_runtime::block_on(async {
                     engine_close.get_config().await.general.close_to_tray
                 });
                 if close_to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
+                    save_main_window_geometry(window);
+                    // Allow window destruction so WebView2 subprocesses exit cleanly;
+                    // RunEvent::ExitRequested keeps the pure Rust tray host alive.
                 } else {
-                    window.app_handle().exit(0);
+                    EXPLICIT_EXIT.store(true, Ordering::SeqCst);
+                    let h = engine_close.clone();
+                    let app_handle = window.app_handle().clone();
+                    api.prevent_close();
+                    tauri::async_runtime::spawn(async move {
+                        h.finalize_active_session().await;
+                        app_handle.exit(0);
+                    });
                 }
             }
         })
@@ -935,6 +1314,13 @@ fn main() {
             open_external_url,
             restart_as_admin,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running SharkBox RS");
+        .build(tauri::generate_context!())
+        .expect("error while building SharkBox RS")
+        .run(|_app_handle, event| {
+            if let RunEvent::ExitRequested { code, api, .. } = event {
+                if code.is_none() && !EXPLICIT_EXIT.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

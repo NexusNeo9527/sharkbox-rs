@@ -13,7 +13,8 @@ pub use client::{CoolerClient, DeviceEvent, DeviceSnapshot};
 /// Backward-compatible alias for [`CoolerClient`].
 pub type Brb02Client = CoolerClient;
 pub use conflicts::{
-    detect_official_conflicts, stop_official_conflicts, ConflictingProcess, StopResult,
+    detect_conflicts_from_processes, detect_official_conflicts, stop_official_conflicts,
+    ConflictingProcess, StopResult,
 };
 pub use driver::{
     brand_default_gears, build_ble_fingerprint, build_usb_fingerprint, gear_profile_key,

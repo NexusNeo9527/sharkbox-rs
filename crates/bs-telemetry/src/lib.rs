@@ -114,11 +114,12 @@ impl TelemetryCollector {
         self.last_net_instant = now;
 
         let cpu_load_pct = self.sys.global_cpu_usage();
-        let (cpu_temp_c, cpu_temp_source) =
+        let (cpu_temp_c, cpu_temp_source, fallback_gpu_temp) =
             self.cpu_reader
-                .read(self.lhm_url.as_deref(), &mut self.components);
+                .read_with_gpu(self.lhm_url.as_deref(), &mut self.components);
 
         let gpu = self.nvml.read();
+        let gpu_temp_c = gpu.as_ref().and_then(|g| g.temp_c).or(fallback_gpu_temp);
         let mem_total = self.sys.total_memory() as f64;
         let mem_used = self.sys.used_memory() as f64;
         let mem_total_gb = (mem_total / (1024.0 * 1024.0 * 1024.0)) as f32;
@@ -161,7 +162,7 @@ impl TelemetryCollector {
             cpu_temp_source,
             gpu_name: gpu.as_ref().map(|g| g.name.clone()),
             gpu_load_pct: gpu.as_ref().and_then(|g| g.load_pct),
-            gpu_temp_c: gpu.as_ref().and_then(|g| g.temp_c),
+            gpu_temp_c,
             gpu_mem_used_mb: gpu.as_ref().and_then(|g| g.mem_used_mb),
             gpu_mem_total_mb: gpu.as_ref().and_then(|g| g.mem_total_mb),
             mem_used_gb,

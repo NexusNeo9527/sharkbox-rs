@@ -40,6 +40,7 @@ interface Props {
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
   onDeviceConnected: () => Promise<void>;
   autoScanToken?: number;
+  onAutoScanHandled?: () => void;
   updateResult: UpdateCheckResult | null;
   onUpdateResult: (res: UpdateCheckResult | null) => void;
   isElevated: boolean;
@@ -53,6 +54,7 @@ export const SystemSettingsView: React.FC<Props> = ({
   onSaveConfig,
   onDeviceConnected,
   autoScanToken = 0,
+  onAutoScanHandled,
   updateResult,
   onUpdateResult,
   isElevated,
@@ -75,6 +77,12 @@ export const SystemSettingsView: React.FC<Props> = ({
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [connectErr, setConnectErr] = useState<string | null>(null);
   const [copiedFpId, setCopiedFpId] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<"devices" | "preferences" | "updates">("devices");
+  const [pendingImport, setPendingImport] = useState<{
+    fileName: string;
+    config: AppConfig;
+  } | null>(null);
+  const dirtyRef = React.useRef(false);
 
   const handleScanCoolers = async () => {
     setScanningCoolers(true);
@@ -118,10 +126,14 @@ export const SystemSettingsView: React.FC<Props> = ({
 
   useEffect(() => {
     if (autoScanToken > 0) {
+      setSubTab("devices");
       void handleScanCoolers();
-      document
-        .getElementById("cooler-discovery-section")
-        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setTimeout(() => {
+        document
+          .getElementById("cooler-discovery-section")
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 50);
+      onAutoScanHandled?.();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoScanToken]);
@@ -148,7 +160,7 @@ export const SystemSettingsView: React.FC<Props> = ({
       a.href = url;
       a.download = "sharkbox-rs-diagnostics.json";
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } finally {
       setDiagBusy(false);
     }
@@ -167,11 +179,14 @@ export const SystemSettingsView: React.FC<Props> = ({
     }
   };
 
-  useEffect(() => {
-    setDraft(config);
-  }, [config]);
-
   const dirty = JSON.stringify(draft) !== JSON.stringify(config);
+  dirtyRef.current = dirty;
+
+  useEffect(() => {
+    if (!dirtyRef.current) {
+      setDraft(config);
+    }
+  }, [config]);
 
   const handleSave = async () => {
     setSaveErr(null);
@@ -191,31 +206,94 @@ export const SystemSettingsView: React.FC<Props> = ({
     a.href = url;
     a.download = "sharkbox-rs-config.json";
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    const text = await file.text();
-    const parsed = JSON.parse(text) as AppConfig;
-    setDraft(parsed);
-    await onSaveConfig(parsed);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1800);
+    setSaveErr(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as AppConfig;
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        !parsed.general ||
+        !Array.isArray(parsed.curves) ||
+        !Array.isArray(parsed.rules)
+      ) {
+        throw new Error(
+          t(lang, "配置文件结构无效，缺少必要字段。", "Invalid config JSON structure."),
+        );
+      }
+      setPendingImport({ fileName: file.name, config: parsed });
+    } catch (err) {
+      setSaveErr(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!pendingImport) return;
+    setSaveErr(null);
+    try {
+      await onSaveConfig(pendingImport.config);
+      setDraft(pendingImport.config);
+      setPendingImport(null);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1800);
+    } catch (err) {
+      setSaveErr(err instanceof Error ? err.message : String(err));
+    }
   };
 
   return (
     <div className="space-y-4">
-      {/* Toolbar */}
+      {/* Sub-tab Navigation & Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-[12.5px] sb-text-2">
-          {t(
-            lang,
-            "查看本机硬件信息并管理应用偏好、启动行为与配置文件。",
-            "Inspect hardware profile and manage application preferences and configuration.",
-          )}
-        </p>
+        <div
+          className="inline-flex flex-wrap items-center p-0.5 rounded-lg gap-0.5"
+          style={{
+            backgroundColor: "var(--sb-panel-2)",
+            border: "1px solid var(--sb-border)",
+          }}
+        >
+          {(
+            [
+              ["devices", t(lang, "硬件与设备", "Hardware & Devices"), Cpu],
+              ["preferences", t(lang, "偏好设置", "Preferences"), Shield],
+              ["updates", t(lang, "备份与更新", "Backup & Updates"), RefreshCw],
+            ] as const
+          ).map(([id, label, Icon]) => {
+            const active = subTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSubTab(id)}
+                className="h-7 px-3 rounded-md text-[12px] font-medium cursor-pointer transition-colors inline-flex items-center gap-1.5"
+                style={
+                  active
+                    ? {
+                        backgroundColor: "var(--sb-panel)",
+                        color: "var(--sb-text)",
+                        border: "1px solid var(--sb-border-strong)",
+                        boxShadow: "inset 0 1px 0 var(--sb-specular)",
+                      }
+                    : { color: "var(--sb-text-2)", border: "1px solid transparent" }
+                }
+              >
+                <Icon
+                  className="w-3.5 h-3.5"
+                  style={{ color: active ? "var(--sb-accent)" : "var(--sb-muted)" }}
+                />
+                {label}
+              </button>
+            );
+          })}
+        </div>
         <div className="flex items-center gap-2">
           {dirty && !saved && (
             <span className="text-[11px]" style={{ color: "var(--sb-warn)" }}>
@@ -241,6 +319,42 @@ export const SystemSettingsView: React.FC<Props> = ({
         </div>
       </div>
 
+      {pendingImport && (
+        <div
+          className="rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[12px]"
+          style={{
+            backgroundColor: "var(--sb-warn-soft)",
+            border: "1px solid var(--sb-warn-border)",
+          }}
+        >
+          <span className="min-w-0">
+            {t(
+              lang,
+              `即将导入「${pendingImport.fileName}」（${pendingImport.config.rules.length} 条规则 / ${pendingImport.config.curves.length} 条曲线），将覆盖当前配置。`,
+              `Import "${pendingImport.fileName}" (${pendingImport.config.rules.length} rules / ${pendingImport.config.curves.length} curves)? This overwrites current settings.`,
+            )}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPendingImport(null)}
+              className="sb-btn-secondary !h-7 !px-2.5 text-[11.5px]"
+            >
+              {t(lang, "取消", "Cancel")}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleConfirmImport()}
+              className="sb-btn-primary !h-7 !px-2.5 text-[11.5px]"
+            >
+              {t(lang, "确认覆盖导入", "Confirm Import")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {subTab === "devices" && (
+      <>
       {/* Hardware Profile Matrix */}
       <section className="sb-surface overflow-hidden">
         <div
@@ -304,7 +418,7 @@ export const SystemSettingsView: React.FC<Props> = ({
                   className="text-[13px] font-semibold mt-1 truncate"
                   title={specs.gpu_name ?? undefined}
                 >
-                  {specs.gpu_name ?? "N/A"}
+                  {specs.gpu_name ?? t(lang, "未检测到", "N/A")}
                   {specs.gpu_vram_mb ? (
                     <span className="sb-mono sb-muted text-[11px] font-normal ml-1.5">
                       {specs.gpu_vram_mb} MB
@@ -313,7 +427,7 @@ export const SystemSettingsView: React.FC<Props> = ({
                 </div>
                 {specs.gpu_driver && (
                   <div className="sb-mono text-[10px] sb-muted mt-0.5">
-                    Driver {specs.gpu_driver}
+                    {t(lang, "驱动", "Driver")} {specs.gpu_driver}
                   </div>
                 )}
               </div>
@@ -461,7 +575,14 @@ export const SystemSettingsView: React.FC<Props> = ({
           {discovered.length > 0 ? (
             <div className="divide-y divide-[var(--sb-border)] rounded-md border border-[var(--sb-border)] overflow-hidden">
               {discovered.map((dev) => {
-                const isActive = dev.connected || status.device.transport?.device_id === dev.id.replace(/^usb:|^ble:id:/, "");
+                const activeDevId = (status.device.transport?.device_id ?? "").toLowerCase();
+                const normId = dev.id.replace(/^usb:|^ble:id:/, "").toLowerCase();
+                const isAddrMatch =
+                  dev.id.startsWith("ble:addr:") &&
+                  activeDevId.includes(dev.id.slice("ble:addr:".length).split(":")[0].toLowerCase());
+                const isActive =
+                  status.device.connected &&
+                  (dev.connected || (activeDevId !== "" && (activeDevId === normId || isAddrMatch)));
                 const caps = dev.capabilities;
                 return (
                   <div
@@ -537,7 +658,7 @@ export const SystemSettingsView: React.FC<Props> = ({
                         )}
                       </div>
                       {!dev.supported && dev.service_uuids.length > 0 && (
-                        <div className="text-[10.5px] sb-mono sb-muted truncate max-w-[680px]">
+                        <div className="text-[10.5px] sb-mono sb-muted truncate max-w-full">
                           UUID: {dev.service_uuids.join(", ")}
                         </div>
                       )}
@@ -606,7 +727,11 @@ export const SystemSettingsView: React.FC<Props> = ({
         </div>
       </section>
 
-      {/* Preferences */}
+      </>
+      )}
+
+      {subTab === "preferences" && (
+      /* Preferences */
       <section className="sb-surface overflow-hidden">
         <div
           className="px-4 h-9 flex items-center text-[11px] font-medium sb-muted"
@@ -824,7 +949,10 @@ export const SystemSettingsView: React.FC<Props> = ({
             <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
               <Switch
                 checked={draft.general.launch_as_admin ?? false}
-                disabled={!draft.general.launch_on_startup || !isElevated}
+                disabled={
+                  !draft.general.launch_on_startup ||
+                  (!isElevated && !(draft.general.launch_as_admin ?? false))
+                }
                 onChange={(checked) =>
                   setDraft({
                     ...draft,
@@ -1122,11 +1250,17 @@ export const SystemSettingsView: React.FC<Props> = ({
           </div>
         </div>
 
+      </section>
+      )}
+
+      {subTab === "updates" && (
+      <>
+      {/* Diagnostics & Local API */}
+      <section className="sb-surface overflow-hidden">
         <div
           className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-[11px]"
           style={{
             backgroundColor: "var(--sb-panel-2)",
-            borderTop: "1px solid var(--sb-border)",
           }}
         >
           <div className="flex items-center gap-2">
@@ -1281,6 +1415,8 @@ export const SystemSettingsView: React.FC<Props> = ({
           )}
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 };

@@ -70,7 +70,7 @@ struct ActiveSessionAcc {
     rpm_sum: u64,
     rpm_cnt: u32,
     rpm_max: Option<u16>,
-    samples: Vec<ThermalSample>,
+    samples: VecDeque<ThermalSample>,
 }
 
 impl ActiveSessionAcc {
@@ -98,7 +98,7 @@ impl ActiveSessionAcc {
             rpm_sum: 0,
             rpm_cnt: 0,
             rpm_max: None,
-            samples: Vec::new(),
+            samples: VecDeque::new(),
         }
     }
 
@@ -122,26 +122,22 @@ impl ActiveSessionAcc {
             self.rpm_cnt += 1;
             self.rpm_max = Some(self.rpm_max.map_or(r, |m| m.max(r)));
         }
-        self.samples.push(sample);
+        self.samples.push_back(sample);
         if self.samples.len() > MAX_HISTORY_SAMPLES {
-            self.samples.remove(0);
+            self.samples.pop_front();
         }
     }
 
-    fn to_report(&self, ended_ms: Option<i64>, downsample: bool) -> ThermalSessionReport {
+    fn to_report(&self, ended_ms: Option<i64>) -> ThermalSessionReport {
         let end_t = ended_ms.unwrap_or_else(|| {
             self.samples
-                .last()
+                .back()
                 .map(|s| s.timestamp_ms)
                 .unwrap_or(self.started_ms)
         });
         let duration_secs = ((end_t - self.started_ms).max(0) / 1000) as u64;
         let round1 = |v: f64| ((v * 10.0).round() / 10.0) as f32;
-        let samples = if downsample {
-            downsample_samples(&self.samples, MAX_SESSION_POINTS)
-        } else {
-            downsample_samples(&self.samples, MAX_SESSION_POINTS)
-        };
+        let samples = downsample_deque(&self.samples, MAX_SESSION_POINTS);
 
         ThermalSessionReport {
             id: self.id.clone(),
@@ -163,9 +159,9 @@ impl ActiveSessionAcc {
     }
 }
 
-fn downsample_samples(src: &[ThermalSample], max_points: usize) -> Vec<ThermalSample> {
+fn downsample_deque(src: &VecDeque<ThermalSample>, max_points: usize) -> Vec<ThermalSample> {
     if src.len() <= max_points || max_points < 2 {
-        return src.to_vec();
+        return src.iter().cloned().collect();
     }
     let last_idx = src.len() - 1;
     let mut out = Vec::with_capacity(max_points);
@@ -218,7 +214,16 @@ impl ThermalTracker {
 
     fn finalize_active(&mut self, ended_ms: i64, force_keep: bool) -> Option<ThermalSessionReport> {
         let acc = self.active_session.take()?;
-        let report = acc.to_report(Some(ended_ms), true);
+        // For auto sessions, cap end timestamp at the last recorded sample so sleep gaps don't inflate duration.
+        let effective_end = if acc.manual {
+            ended_ms
+        } else {
+            acc.samples
+                .back()
+                .map(|s| s.timestamp_ms)
+                .unwrap_or(ended_ms)
+        };
+        let report = acc.to_report(Some(effective_end));
         let keep = if acc.manual || force_keep {
             report.sample_count > 0
         } else {
@@ -233,6 +238,12 @@ impl ThermalTracker {
             Some(report)
         } else {
             None
+        }
+    }
+
+    pub fn finalize_if_active(&mut self, ended_ms: i64) {
+        if self.active_session.is_some() {
+            self.finalize_active(ended_ms, false);
         }
     }
 
@@ -338,7 +349,7 @@ impl ThermalTracker {
         let active_session = self
             .active_session
             .as_ref()
-            .map(|a| a.to_report(None, false));
+            .map(|a| a.to_report(None));
         let sessions = self.completed_sessions.iter().cloned().collect();
         ThermalHistoryResponse {
             samples,
@@ -401,7 +412,7 @@ mod tests {
         assert_eq!(snap.sessions.len(), 1);
         let s = &snap.sessions[0];
         assert_eq!(s.rule_name, "游戏库自动 3 档散热");
-        assert_eq!(s.duration_secs, 16);
+        assert_eq!(s.duration_secs, 14);
         assert_eq!(s.sample_count, 15);
         assert_eq!(s.avg_cpu_temp_c, Some(77.0));
         assert_eq!(s.max_cpu_temp_c, Some(84.0));
@@ -428,6 +439,31 @@ mod tests {
         assert_eq!(done.max_gpu_temp_c, Some(66.0));
         tr.clear_sessions();
         assert!(tr.completed_sessions.is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn sleep_gap_does_not_inflate_auto_session_duration() {
+        let path = std::env::temp_dir().join(format!("sb-th-sleep-{}.json", now_ms()));
+        let mut tr = ThermalTracker::load(path.clone());
+        for i in 0..12 {
+            tr.record_sample(
+                mk_sample(i * 1000, 75.0, 68.0, 3000, "game"),
+                Some("game"),
+                Some("Game"),
+                "3档",
+            );
+        }
+        // Simulate 8-hour sleep gap before next idle sample arrives
+        tr.record_sample(
+            mk_sample(8 * 3600 * 1000, 42.0, 38.0, 1200, "默认"),
+            None,
+            None,
+            "1档",
+        );
+        let snap = tr.snapshot(5);
+        assert_eq!(snap.sessions.len(), 1);
+        assert_eq!(snap.sessions[0].duration_secs, 11);
         let _ = std::fs::remove_file(path);
     }
 }

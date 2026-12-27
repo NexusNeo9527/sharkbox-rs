@@ -1,6 +1,6 @@
 use std::ffi::CStr;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use sysinfo::Components;
@@ -11,7 +11,8 @@ use windows::Win32::System::Com::{
     EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
 };
 use windows::Win32::System::Memory::{
-    MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ,
+    MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery, FILE_MAP_READ,
+    MEMORY_BASIC_INFORMATION,
 };
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
@@ -380,8 +381,9 @@ impl WmiTempReader {
     }
 }
 
-/// Reads CPU temperature from HWiNFO64 shared memory (`Global\HWiNFO_SENS_SM2`).
-pub fn read_hwinfo_cpu_temp() -> Option<f32> {
+/// Reads CPU and fallback GPU temperatures from HWiNFO64 shared memory (`Global\HWiNFO_SENS_SM2`)
+/// with strict `VirtualQuery` bounds validation.
+pub fn read_hwinfo_temps() -> Option<(Option<f32>, Option<f32>)> {
     unsafe {
         let handle = OpenFileMappingW(FILE_MAP_READ.0, false, w!("Global\\HWiNFO_SENS_SM2")).ok()?;
         let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0);
@@ -389,6 +391,19 @@ pub fn read_hwinfo_cpu_temp() -> Option<f32> {
             let _ = CloseHandle(handle);
             return None;
         }
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        let vq_len = VirtualQuery(
+            Some(view.Value),
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        );
+        let region_size = if vq_len > 0 { mbi.RegionSize } else { 0 };
+        if region_size < 44 {
+            let _ = UnmapViewOfFile(view);
+            let _ = CloseHandle(handle);
+            return None;
+        }
+
         let base = view.Value as *const u8;
         let read_u32 = |off: usize| -> u32 {
             let ptr = base.add(off) as *const u32;
@@ -412,10 +427,23 @@ pub fn read_hwinfo_cpu_temp() -> Option<f32> {
 
         let mut best_pkg: Option<f32> = None;
         let mut best_core: Option<f32> = None;
+        let mut best_gpu: Option<f32> = None;
+        let mut best_gpu_hot: Option<f32> = None;
 
         if reading_size >= 292 && reading_count < 8192 {
             for i in 0..reading_count {
-                let entry = reading_off + i * reading_size;
+                let Some(entry_delta) = i.checked_mul(reading_size) else {
+                    break;
+                };
+                let Some(entry) = reading_off.checked_add(entry_delta) else {
+                    break;
+                };
+                let Some(entry_end) = entry.checked_add(292) else {
+                    break;
+                };
+                if entry_end > region_size {
+                    break;
+                }
                 let r_type = read_u32(entry);
                 if r_type != 1 {
                     continue;
@@ -427,7 +455,7 @@ pub fn read_hwinfo_cpu_temp() -> Option<f32> {
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 let val = read_f64(entry + 284) as f32;
-                if !(0.0..=125.0).contains(&val) {
+                if !val.is_finite() || !(0.0..=125.0).contains(&val) {
                     continue;
                 }
                 if label.contains("cpu package")
@@ -436,66 +464,121 @@ pub fn read_hwinfo_cpu_temp() -> Option<f32> {
                     || label.contains("cpu die")
                 {
                     best_pkg = Some(val);
-                    break;
                 } else if label.contains("core max") || label.contains("cpu core") || label == "cpu"
                 {
                     best_core = Some(best_core.map_or(val, |prev| prev.max(val)));
+                } else if label.contains("gpu temperature")
+                    || label.contains("gpu core")
+                    || label.contains("gpu edge")
+                    || label.contains("gpu thermal diode")
+                {
+                    best_gpu = Some(best_gpu.map_or(val, |prev| prev.max(val)));
+                } else if label.contains("gpu hotspot") || label.contains("gpu hot spot") {
+                    best_gpu_hot = Some(best_gpu_hot.map_or(val, |prev| prev.max(val)));
                 }
             }
         }
 
         let _ = UnmapViewOfFile(view);
         let _ = CloseHandle(handle);
-        best_pkg.or(best_core)
+        let cpu = best_pkg.or(best_core);
+        let gpu = best_gpu.or(best_gpu_hot);
+        if cpu.is_some() || gpu.is_some() {
+            Some((cpu, gpu))
+        } else {
+            None
+        }
+    }
+}
+
+/// Reads CPU temperature from HWiNFO64 shared memory (`Global\HWiNFO_SENS_SM2`).
+pub fn read_hwinfo_cpu_temp() -> Option<f32> {
+    read_hwinfo_temps().and_then(|(cpu, _)| cpu)
+}
+
+fn parse_lhm_temp_value(val: &str) -> Option<f32> {
+    if !val.contains('C') {
+        return None;
+    }
+    let trimmed = val.trim_start();
+    let num_str: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+        .map(|c| if c == ',' { '.' } else { c })
+        .collect();
+    let t = num_str.parse::<f32>().ok()?;
+    if t.is_finite() && (0.0..=125.0).contains(&t) {
+        Some(t)
+    } else {
+        None
     }
 }
 
 /// Optional quick poll against a local LibreHardwareMonitor web server (`/data.json`)
-/// with a strict 60ms connect timeout so it never stalls the telemetry loop.
-pub fn read_lhm_http_cpu_temp(url: &str) -> Option<f32> {
+/// with hostname resolution, 2 MB response cap, and strict timeouts.
+pub fn read_lhm_http_temps(url: &str) -> Option<(Option<f32>, Option<f32>)> {
     let trimmed = url.trim().trim_start_matches("http://");
     let (host_port, path) = match trimmed.find('/') {
         Some(idx) => (&trimmed[..idx], &trimmed[idx..]),
         None => (trimmed, "/data.json"),
     };
-    let addr: SocketAddr = host_port.parse().ok()?;
+    let addr = host_port.to_socket_addrs().ok()?.next()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(60)).ok()?;
     stream.set_read_timeout(Some(Duration::from_millis(120))).ok()?;
     let req = format!("GET {path} HTTP/1.0\r\nHost: {host_port}\r\n\r\n");
     stream.write_all(req.as_bytes()).ok()?;
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).ok()?;
+    stream.take(2 * 1024 * 1024).read_to_end(&mut raw).ok()?;
     let text = String::from_utf8_lossy(&raw);
     let body = text.split("\r\n\r\n").nth(1)?;
     let json: serde_json::Value = serde_json::from_str(body).ok()?;
-    find_lhm_cpu_temp(&json)
+    let mut cpu = None;
+    let mut gpu = None;
+    find_lhm_temps(&json, &mut cpu, &mut gpu);
+    if cpu.is_some() || gpu.is_some() {
+        Some((cpu, gpu))
+    } else {
+        None
+    }
 }
 
-fn find_lhm_cpu_temp(node: &serde_json::Value) -> Option<f32> {
+/// Optional quick poll against a local LibreHardwareMonitor web server (`/data.json`)
+/// returning the CPU temperature.
+pub fn read_lhm_http_cpu_temp(url: &str) -> Option<f32> {
+    read_lhm_http_temps(url).and_then(|(cpu, _)| cpu)
+}
+
+fn find_lhm_temps(node: &serde_json::Value, cpu: &mut Option<f32>, gpu: &mut Option<f32>) {
     let text = node.get("Text").and_then(|v| v.as_str()).unwrap_or("");
     let val = node.get("Value").and_then(|v| v.as_str()).unwrap_or("");
     let low = text.to_ascii_lowercase();
-    if (low.contains("cpu package") || low.contains("core average") || low.contains("tctl/tdie"))
-        && val.contains('C')
-    {
-        let num_str: String = val
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
-        if let Ok(t) = num_str.parse::<f32>() {
-            if (0.0..=125.0).contains(&t) {
-                return Some(t);
-            }
+    if let Some(t) = parse_lhm_temp_value(val) {
+        if cpu.is_none()
+            && (low.contains("cpu package")
+                || low.contains("core average")
+                || low.contains("tctl/tdie"))
+        {
+            *cpu = Some(t);
+        } else if gpu.is_none()
+            && (low.contains("gpu core")
+                || low.contains("gpu temperature")
+                || low.contains("gpu edge")
+                || low.contains("gpu package"))
+        {
+            *gpu = Some(t);
         }
+    }
+    if cpu.is_some() && gpu.is_some() {
+        return;
     }
     if let Some(children) = node.get("Children").and_then(|v| v.as_array()) {
         for ch in children {
-            if let Some(found) = find_lhm_cpu_temp(ch) {
-                return Some(found);
+            find_lhm_temps(ch, cpu, gpu);
+            if cpu.is_some() && gpu.is_some() {
+                return;
             }
         }
     }
-    None
 }
 
 fn read_sysinfo_temp(components: &mut Components) -> Option<f32> {
@@ -531,6 +614,8 @@ fn read_sysinfo_temp(components: &mut Components) -> Option<f32> {
 pub struct CpuTempReader {
     pdh: Option<PdhThermalReader>,
     wmi: WmiTempReader,
+    lhm_last_url: Option<String>,
+    lhm_last_fail: Option<Instant>,
 }
 
 impl Default for CpuTempReader {
@@ -544,7 +629,69 @@ impl CpuTempReader {
         Self {
             pdh: PdhThermalReader::new(),
             wmi: WmiTempReader::default(),
+            lhm_last_url: None,
+            lhm_last_fail: None,
         }
+    }
+
+    pub fn read_with_gpu(
+        &mut self,
+        lhm_url: Option<&str>,
+        components: &mut Components,
+    ) -> (Option<f32>, String, Option<f32>) {
+        let mut fallback_gpu: Option<f32> = None;
+
+        if let Some((hw_cpu, hw_gpu)) = read_hwinfo_temps() {
+            if hw_gpu.is_some() {
+                fallback_gpu = hw_gpu;
+            }
+            if let Some(t) = hw_cpu {
+                return (Some(t), "HWiNFO64".into(), fallback_gpu);
+            }
+        }
+
+        if let Some(url) = lhm_url.map(|u| u.trim()).filter(|u| !u.is_empty()) {
+            if self.lhm_last_url.as_deref() != Some(url) {
+                self.lhm_last_url = Some(url.to_string());
+                self.lhm_last_fail = None;
+            }
+            let backed_off = self
+                .lhm_last_fail
+                .map(|t| t.elapsed() < Duration::from_secs(30))
+                .unwrap_or(false);
+            if !backed_off {
+                match read_lhm_http_temps(url) {
+                    Some((lhm_cpu, lhm_gpu)) => {
+                        self.lhm_last_fail = None;
+                        if fallback_gpu.is_none() {
+                            fallback_gpu = lhm_gpu;
+                        }
+                        if let Some(t) = lhm_cpu {
+                            return (Some(t), "LibreHardwareMonitor".into(), fallback_gpu);
+                        }
+                    }
+                    None => {
+                        self.lhm_last_fail = Some(Instant::now());
+                    }
+                }
+            }
+        } else {
+            self.lhm_last_url = None;
+            self.lhm_last_fail = None;
+        }
+
+        if let Some((t, src)) = self.wmi.read() {
+            return (Some(t), src.into(), fallback_gpu);
+        }
+        if let Some(t) = read_sysinfo_temp(components) {
+            return (Some(t), "sysinfo".into(), fallback_gpu);
+        }
+        if let Some(ref mut pdh) = self.pdh {
+            if let Some(t) = pdh.read_max_celsius() {
+                return (Some(t), "Windows ACPI".into(), fallback_gpu);
+            }
+        }
+        (None, "Unavailable".into(), fallback_gpu)
     }
 
     pub fn read(
@@ -552,28 +699,8 @@ impl CpuTempReader {
         lhm_url: Option<&str>,
         components: &mut Components,
     ) -> (Option<f32>, String) {
-        if let Some(t) = read_hwinfo_cpu_temp() {
-            return (Some(t), "HWiNFO64".into());
-        }
-        if let Some(url) = lhm_url {
-            if !url.trim().is_empty() {
-                if let Some(t) = read_lhm_http_cpu_temp(url) {
-                    return (Some(t), "LibreHardwareMonitor".into());
-                }
-            }
-        }
-        if let Some((t, src)) = self.wmi.read() {
-            return (Some(t), src.into());
-        }
-        if let Some(t) = read_sysinfo_temp(components) {
-            return (Some(t), "sysinfo".into());
-        }
-        if let Some(ref mut pdh) = self.pdh {
-            if let Some(t) = pdh.read_max_celsius() {
-                return (Some(t), "Windows ACPI".into());
-            }
-        }
-        (None, "Unavailable".into())
+        let (cpu, src, _) = self.read_with_gpu(lhm_url, components);
+        (cpu, src)
     }
 }
 
@@ -613,5 +740,40 @@ mod tests {
         if let Some(ref mut r) = reader {
             let _ = r.read_max_celsius();
         }
+    }
+
+    #[test]
+    fn parse_lhm_temp_handles_dot_comma_and_rejects_invalid() {
+        assert_eq!(parse_lhm_temp_value("65.5 °C"), Some(65.5));
+        assert_eq!(parse_lhm_temp_value("  72,25 °C"), Some(72.25));
+        assert_eq!(parse_lhm_temp_value("140 °F"), None);
+        assert_eq!(parse_lhm_temp_value("N/A"), None);
+        assert_eq!(parse_lhm_temp_value("150.0 °C"), None);
+    }
+
+    #[test]
+    fn find_lhm_temps_extracts_cpu_and_gpu() {
+        let sample = serde_json::json!({
+            "Text": "Computer",
+            "Children": [
+                {
+                    "Text": "AMD Ryzen 7",
+                    "Children": [
+                        { "Text": "CPU (Tctl/Tdie)", "Value": "74,5 °C", "Children": [] }
+                    ]
+                },
+                {
+                    "Text": "AMD Radeon RX 7800M",
+                    "Children": [
+                        { "Text": "GPU Core", "Value": "61.0 °C", "Children": [] }
+                    ]
+                }
+            ]
+        });
+        let mut cpu = None;
+        let mut gpu = None;
+        find_lhm_temps(&sample, &mut cpu, &mut gpu);
+        assert_eq!(cpu, Some(74.5));
+        assert_eq!(gpu, Some(61.0));
     }
 }

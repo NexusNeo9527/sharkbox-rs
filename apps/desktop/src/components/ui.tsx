@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, X } from "lucide-react";
 
@@ -96,17 +96,23 @@ export function SelectField<T extends string = string>({
         triggerRef.current?.focus();
       }
     };
-    const onViewportChange = () => setOpen(false);
+    const onResize = () => setOpen(false);
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) {
+        return;
+      }
+      setOpen(false);
+    };
 
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("resize", onViewportChange);
-    window.addEventListener("scroll", onViewportChange, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("resize", onViewportChange);
-      window.removeEventListener("scroll", onViewportChange, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [open, options, highlightedIdx, onChange]);
 
@@ -225,6 +231,7 @@ interface ModalProps {
   zIndexClass?: string;
   panelClassName?: string;
   ariaLabel?: string;
+  closeLabel?: string;
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -237,7 +244,9 @@ export const Modal: React.FC<ModalProps> = ({
   zIndexClass = "z-50",
   panelClassName = "",
   ariaLabel,
+  closeLabel = "Close",
 }) => {
+  const titleId = useId();
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -252,15 +261,22 @@ export const Modal: React.FC<ModalProps> = ({
 
   if (!open) return null;
 
-  return (
+  const lightTheme =
+    typeof document !== "undefined" &&
+    document.documentElement.classList.contains("theme-light");
+
+  return createPortal(
     <div
-      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-4 sb-modal-backdrop`}
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-4 sb-modal-backdrop ${
+        lightTheme ? "theme-light" : ""
+      }`}
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
+        aria-labelledby={ariaLabel ? undefined : titleId}
         className={`w-full ${maxWidthClass} max-h-[88vh] flex flex-col sb-modal-panel overflow-hidden ${panelClassName}`}
         onClick={(e) => e.stopPropagation()}
       >
@@ -268,14 +284,16 @@ export const Modal: React.FC<ModalProps> = ({
           className="px-5 py-3.5 flex items-center justify-between gap-3 shrink-0"
           style={{ borderBottom: "1px solid var(--sb-border)" }}
         >
-          <h3 className="text-[15px] font-semibold tracking-tight truncate">{title}</h3>
+          <h3 id={titleId} className="text-[15px] font-semibold tracking-tight truncate">
+            {title}
+          </h3>
           <div className="flex items-center gap-1 shrink-0">
             {headerActions}
             <button
               type="button"
               onClick={onClose}
               className="sb-btn-ghost !w-7 !h-7 !p-0"
-              aria-label="Close"
+              aria-label={closeLabel}
             >
               <X className="w-4 h-4" />
             </button>
@@ -283,6 +301,7 @@ export const Modal: React.FC<ModalProps> = ({
         </div>
         <div className="p-5 overflow-y-auto flex-1">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

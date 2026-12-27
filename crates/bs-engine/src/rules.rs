@@ -380,6 +380,14 @@ fn check_rule_raw_match(rule: &PriorityRule, ctx: &EvalContext) -> (bool, Option
             _ => {}
         }
 
+        let name_low = proc_.name.to_ascii_lowercase();
+        if m.exclude_process_names
+            .iter()
+            .any(|ex| ex.trim().eq_ignore_ascii_case(&name_low))
+        {
+            continue;
+        }
+
         // If the rule ONLY specifies scope=Fullscreen without name/path/title filters:
         if m.process_names.is_empty()
             && m.path_globs.is_empty()
@@ -390,14 +398,6 @@ fn check_rule_raw_match(rule: &PriorityRule, ctx: &EvalContext) -> (bool, Option
                 true,
                 Some(format!("全屏应用: {}", proc_.name)),
             );
-        }
-
-        let name_low = proc_.name.to_ascii_lowercase();
-        if m.exclude_process_names
-            .iter()
-            .any(|ex| ex.trim().eq_ignore_ascii_case(&name_low))
-        {
-            continue;
         }
         for target in &m.process_names {
             let t_low = target.trim().to_ascii_lowercase();
@@ -450,6 +450,7 @@ fn merge_action(base: &mut ProfileAction, overlay: &ProfileAction) {
 pub struct RuleEngine {
     timers: HashMap<String, RuleTimerState>,
     manual_override: Option<ManualOverride>,
+    current_winning_rule_id: Option<String>,
     last_winning_rule_id: Option<String>,
     last_resolved_action: Option<ProfileAction>,
     history: VecDeque<SwitchEvent>,
@@ -466,6 +467,7 @@ impl RuleEngine {
         Self {
             timers: HashMap::new(),
             manual_override: None,
+            current_winning_rule_id: None,
             last_winning_rule_id: None,
             last_resolved_action: None,
             history: VecDeque::with_capacity(120),
@@ -482,7 +484,7 @@ impl RuleEngine {
             action: action.clone(),
             mode,
             set_at_ms: now_ms,
-            baseline_rule_id: self.last_winning_rule_id.clone(),
+            baseline_rule_id: self.current_winning_rule_id.clone(),
         });
         self.push_history(SwitchEvent {
             timestamp_ms: now_ms,
@@ -655,6 +657,9 @@ impl RuleEngine {
             }
         }
 
+        // Always track the live winning rule so consecutive manual overrides capture the real baseline.
+        self.current_winning_rule_id = winning_rule_id.clone();
+
         // Check manual override expiry / auto-release
         let mut manual_active = false;
         if let Some(ov) = self.manual_override.clone() {
@@ -674,7 +679,24 @@ impl RuleEngine {
                 });
             } else {
                 manual_active = true;
-                resolved = ov.action;
+                if ov.action.cooling.is_some() {
+                    resolved.cooling = ov.action.cooling.clone();
+                    if ov.action.max_rpm_cap.is_none() {
+                        resolved.max_rpm_cap = None;
+                    }
+                }
+                if ov.action.max_rpm_cap.is_some() {
+                    resolved.max_rpm_cap = ov.action.max_rpm_cap;
+                }
+                if ov.action.rgb_switch.is_some() {
+                    resolved.rgb_switch = ov.action.rgb_switch;
+                }
+                if ov.action.rgb_effect.is_some() {
+                    resolved.rgb_effect = ov.action.rgb_effect.clone();
+                }
+                if ov.action.lcd_switch.is_some() {
+                    resolved.lcd_switch = ov.action.lcd_switch;
+                }
             }
         }
 
@@ -1208,5 +1230,207 @@ mod tests {
             engine.evaluate(&game_ctx, &cfg, 2000).winning_rule_id.as_deref(),
             Some("game-lib")
         );
+    }
+
+    #[test]
+    fn fullscreen_only_rule_respects_exclude_process_names() {
+        let mut cfg = AppConfig::default();
+        cfg.rules = vec![PriorityRule {
+            id: "fs".into(),
+            name: "Fullscreen".into(),
+            enabled: true,
+            priority: 400,
+            combine_mode: RuleCombineMode::Exclusive,
+            matchers: RuleMatcher {
+                scope: MatchScope::Fullscreen,
+                power: PowerCondition::AcOnly,
+                exclude_process_names: vec!["chrome.exe".into()],
+                ..Default::default()
+            },
+            action: ProfileAction {
+                cooling: Some(CoolingAction::Gear(3)),
+                ..Default::default()
+            },
+            enter_delay_secs: 0,
+            exit_hold_secs: 0,
+        }];
+        let mut engine = RuleEngine::new();
+        let power = PowerStatus {
+            on_ac: true,
+            battery_pct: Some(100),
+        };
+        let chrome_fs = EvalContext {
+            processes: vec![mk_proc("Chrome.exe", "", true, true)],
+            power: power.clone(),
+            cpu_temp_c: Some(50.0),
+            gpu_temp_c: Some(45.0),
+            hour: 15,
+            minute: 0,
+        };
+        assert_eq!(engine.evaluate(&chrome_fs, &cfg, 0).winning_rule_id, None);
+
+        let game_fs = EvalContext {
+            processes: vec![mk_proc("game.exe", "", true, true)],
+            power,
+            cpu_temp_c: Some(70.0),
+            gpu_temp_c: Some(72.0),
+            hour: 15,
+            minute: 0,
+        };
+        assert_eq!(
+            engine.evaluate(&game_fs, &cfg, 1000).winning_rule_id.as_deref(),
+            Some("fs")
+        );
+    }
+
+    #[test]
+    fn until_rule_change_over_permanent_override_captures_live_baseline() {
+        let mut cfg = AppConfig::default();
+        cfg.rules = vec![PriorityRule {
+            id: "game".into(),
+            name: "Game".into(),
+            enabled: true,
+            priority: 500,
+            combine_mode: RuleCombineMode::Exclusive,
+            matchers: RuleMatcher {
+                process_names: vec!["eldenring.exe".into()],
+                ..Default::default()
+            },
+            action: ProfileAction {
+                cooling: Some(CoolingAction::Gear(4)),
+                ..Default::default()
+            },
+            enter_delay_secs: 0,
+            exit_hold_secs: 0,
+        }];
+        let mut engine = RuleEngine::new();
+        let idle = EvalContext {
+            processes: vec![],
+            power: PowerStatus {
+                on_ac: true,
+                battery_pct: Some(100),
+            },
+            cpu_temp_c: Some(45.0),
+            gpu_temp_c: Some(40.0),
+            hour: 12,
+            minute: 0,
+        };
+        let game = EvalContext {
+            processes: vec![mk_proc("eldenring.exe", "", true, true)],
+            ..idle.clone()
+        };
+
+        // 1. Evaluate idle, set permanent override
+        engine.evaluate(&idle, &cfg, 0);
+        engine.set_manual_override(
+            ProfileAction {
+                cooling: Some(CoolingAction::Gear(1)),
+                ..Default::default()
+            },
+            OverrideMode::Permanent,
+            1000,
+        );
+
+        // 2. Game starts while permanent override is active -> current_winning_rule_id updates
+        let r_perm = engine.evaluate(&game, &cfg, 2000);
+        assert!(r_perm.manual_override_active);
+        assert_eq!(r_perm.winning_rule_id.as_deref(), Some("game"));
+
+        // 3. Switch to UntilRuleChange -> captures "game" as baseline, must NOT self-expire
+        engine.set_manual_override(
+            ProfileAction {
+                cooling: Some(CoolingAction::Gear(3)),
+                ..Default::default()
+            },
+            OverrideMode::UntilRuleChange,
+            3000,
+        );
+        let r_hold = engine.evaluate(&game, &cfg, 3100);
+        assert!(r_hold.manual_override_active);
+        assert_eq!(r_hold.resolved_action.cooling, Some(CoolingAction::Gear(3)));
+
+        // 4. Game closes -> baseline changes from "game" to None -> override releases
+        let r_rel = engine.evaluate(&idle, &cfg, 4000);
+        assert!(!r_rel.manual_override_active);
+        assert_eq!(r_rel.winning_rule_id, None);
+    }
+
+    #[test]
+    fn cooling_only_override_preserves_rule_rgb_and_clears_cap() {
+        let game_eff = RgbEffectConfig {
+            mode: 2,
+            sub_mode: 1,
+            param: 2750,
+            brightness: 90,
+            speed: 35,
+            r: 0x10,
+            g: 0xD9,
+            b: 0x98,
+        };
+        let mut cfg = AppConfig::default();
+        cfg.rules = vec![
+            PriorityRule {
+                id: "game".into(),
+                name: "Game".into(),
+                enabled: true,
+                priority: 500,
+                combine_mode: RuleCombineMode::Exclusive,
+                matchers: RuleMatcher {
+                    process_names: vec!["game.exe".into()],
+                    ..Default::default()
+                },
+                action: ProfileAction {
+                    cooling: Some(CoolingAction::Gear(3)),
+                    rgb_switch: Some(true),
+                    rgb_effect: Some(game_eff.clone()),
+                    lcd_switch: Some(true),
+                    ..Default::default()
+                },
+                enter_delay_secs: 0,
+                exit_hold_secs: 0,
+            },
+            PriorityRule {
+                id: "cap".into(),
+                name: "Cap".into(),
+                enabled: true,
+                priority: 900,
+                combine_mode: RuleCombineMode::OverlayConstraint,
+                matchers: RuleMatcher::default(),
+                action: ProfileAction {
+                    max_rpm_cap: Some(1600),
+                    ..Default::default()
+                },
+                enter_delay_secs: 0,
+                exit_hold_secs: 0,
+            },
+        ];
+        let mut engine = RuleEngine::new();
+        let ctx = EvalContext {
+            processes: vec![mk_proc("game.exe", "", true, true)],
+            power: PowerStatus {
+                on_ac: true,
+                battery_pct: Some(100),
+            },
+            cpu_temp_c: Some(70.0),
+            gpu_temp_c: Some(72.0),
+            hour: 23,
+            minute: 30,
+        };
+        engine.evaluate(&ctx, &cfg, 0);
+        engine.set_manual_override(
+            ProfileAction {
+                cooling: Some(CoolingAction::FixedRpm(3200)),
+                ..Default::default()
+            },
+            OverrideMode::Permanent,
+            1000,
+        );
+        let res = engine.evaluate(&ctx, &cfg, 2000);
+        assert!(res.manual_override_active);
+        assert_eq!(res.resolved_action.cooling, Some(CoolingAction::FixedRpm(3200)));
+        assert_eq!(res.resolved_action.max_rpm_cap, None);
+        assert_eq!(res.resolved_action.rgb_switch, Some(true));
+        assert_eq!(res.resolved_action.rgb_effect, Some(game_eff));
+        assert_eq!(res.resolved_action.lcd_switch, Some(true));
     }
 }

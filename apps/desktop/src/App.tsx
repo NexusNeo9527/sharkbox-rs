@@ -128,22 +128,31 @@ export function App() {
     detail: string;
   } | null>(null);
 
+  const [conflictErr, setConflictErr] = useState<string | null>(null);
   const [historyCpu, setHistoryCpu] = useState<number[]>([]);
   const [historyGpu, setHistoryGpu] = useState<number[]>([]);
+  const [historyCpuTemp, setHistoryCpuTemp] = useState<number[]>([]);
+  const [historyGpuTemp, setHistoryGpuTemp] = useState<number[]>([]);
   const [historyRpm, setHistoryRpm] = useState<number[]>([]);
   const lastTelemetryTsRef = useRef<number | null>(null);
   const lastEventTsRef = useRef<number | null>(null);
   const lastTargetRpmRef = useRef<number | null>(null);
+  const inFlightRef = useRef(false);
+  const pollSeqRef = useRef(0);
   const configRef = useRef<AppConfig | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   configRef.current = config;
 
-  const poll = useCallback(async () => {
+  const poll = useCallback(async (force = false) => {
+    if (!force && inFlightRef.current) return;
+    inFlightRef.current = true;
+    const seq = ++pollSeqRef.current;
     try {
       const s = await api.getStatus();
+      if (seq < pollSeqRef.current) return;
       setStatus(s);
       setErr(null);
-      if (s.telemetry && s.telemetry.timestamp_ms !== lastTelemetryTsRef.current) {
+      if (s.telemetry && s.telemetry.timestamp_ms > (lastTelemetryTsRef.current ?? -1)) {
         lastTelemetryTsRef.current = s.telemetry.timestamp_ms;
         const cpu = s.telemetry.cpu_load_pct;
         const gpu = s.telemetry.gpu_load_pct ?? 0;
@@ -151,6 +160,14 @@ export function App() {
         setHistoryCpu((prev) => [...prev.slice(-59), cpu]);
         setHistoryGpu((prev) => [...prev.slice(-59), gpu]);
         setHistoryRpm((prev) => [...prev.slice(-59), rpm]);
+        if (s.telemetry.cpu_temp_c != null) {
+          const ct = s.telemetry.cpu_temp_c;
+          setHistoryCpuTemp((prev) => [...prev.slice(-59), ct]);
+        }
+        if (s.telemetry.gpu_temp_c != null) {
+          const gt = s.telemetry.gpu_temp_c;
+          setHistoryGpuTemp((prev) => [...prev.slice(-59), gt]);
+        }
       }
 
       const newestEv = s.history?.[0];
@@ -193,7 +210,13 @@ export function App() {
         }
       }
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      if (seq >= pollSeqRef.current) {
+        setErr(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      if (seq === pollSeqRef.current) {
+        inFlightRef.current = false;
+      }
     }
   }, []);
 
@@ -204,16 +227,32 @@ export function App() {
     if (isTauri()) {
       api.isMiniWidgetVisible().then(setWidgetVisible).catch(() => {});
     }
-    poll();
-    const timer = setInterval(poll, 400);
+    void poll(true);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void poll();
+      }
+    }, 400);
     const widgetTimer = isTauri()
       ? setInterval(() => {
-          api.isMiniWidgetVisible().then(setWidgetVisible).catch(() => {});
+          if (document.visibilityState === "visible") {
+            api.isMiniWidgetVisible().then(setWidgetVisible).catch(() => {});
+          }
         }, 1500)
       : null;
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void poll(true);
+        if (isTauri()) {
+          api.isMiniWidgetVisible().then(setWidgetVisible).catch(() => {});
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       clearInterval(timer);
       if (widgetTimer) clearInterval(widgetTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, [poll]);
@@ -221,6 +260,10 @@ export function App() {
   const lang = config?.general.language ?? "zh-CN";
   const theme = config?.general.theme ?? "dark";
   const tempUnit = config?.general.temp_unit ?? "C";
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("theme-light", theme === "light");
+  }, [theme]);
 
   const handleSaveConfig = async (cfg: AppConfig) => {
     const saved = await api.saveConfig(cfg);
@@ -265,9 +308,21 @@ export function App() {
   };
 
   const handleStopConflicts = async () => {
-    await api.stopConflicts();
-    await api.reconnectDevice().catch(() => {});
-    await poll();
+    setConflictErr(null);
+    setReconnecting(true);
+    try {
+      const results = await api.stopConflicts();
+      const failed = results.filter((r) => !r.stopped);
+      if (failed.length > 0) {
+        setConflictErr(failed.map((f) => f.error || f.name).join("; "));
+      }
+      await api.reconnectDevice().catch(() => {});
+      await poll(true);
+    } catch (e) {
+      setConflictErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReconnecting(false);
+    }
   };
 
   const handleSetRgb = async (sw?: boolean, effect?: RgbEffectConfig) => {
@@ -337,7 +392,15 @@ export function App() {
   const rpmPct = connected ? Math.min(100, Math.max(0, (currentRpm / maxRpm) * 100)) : 0;
   const activeModeLabel = status?.evaluation?.manual_override_active
     ? t(lang, "手动接管", "Manual")
-    : status?.evaluation?.winning_rule_name ?? t(lang, "默认曲线", "Auto");
+    : status?.evaluation?.winning_rule_name ??
+      (status?.evaluation?.resolved_action.cooling
+        ? formatCoolingAction(
+            status.evaluation.resolved_action.cooling,
+            lang,
+            config?.curves,
+            status.effective_gears,
+          )
+        : t(lang, "自动模式", "Auto"));
 
   const cpuTemp = status?.telemetry?.cpu_temp_c ?? null;
   const gpuTemp = status?.telemetry?.gpu_temp_c ?? null;
@@ -545,8 +608,13 @@ export function App() {
                   <span className="text-[10px] sb-muted">RPM</span>
                 </div>
                 <span className="sb-mono text-[10px] sb-muted">
-                  {status?.device.transport_kind === "Usb" ? "USB" : "BLE"}
-                  {status?.device.firmware_version ? ` · v${status.device.firmware_version}` : ""}
+                  {connected
+                    ? `${status?.device.transport_kind === "Usb" ? "USB" : "BLE"}${
+                        status?.device.firmware_version
+                          ? ` · v${status.device.firmware_version}`
+                          : ""
+                      }`
+                    : t(lang, "未连接", "Offline")}
                 </span>
               </div>
               <div
@@ -719,7 +787,7 @@ export function App() {
         {/* Scrollable Content Viewport */}
         <main className="flex-1 overflow-y-auto sb-scroll-viewport">
           <div className="px-6 py-5 max-w-[1320px] w-full mx-auto">
-            {err && !status && (
+            {err && (
               <div
                 className="mb-4 rounded-xl px-4 py-3 text-[12px]"
                 style={{
@@ -728,7 +796,17 @@ export function App() {
                   color: "var(--sb-danger)",
                 }}
               >
-                {t(lang, "无法连接后台服务：", "Unable to connect to background engine: ")}
+                {status
+                  ? t(
+                      lang,
+                      "后台连接中断，数据可能已过期：",
+                      "Background connection interrupted (data may be stale): ",
+                    )
+                  : t(
+                      lang,
+                      "无法连接后台服务：",
+                      "Unable to connect to background engine: ",
+                    )}
                 {err}
               </div>
             )}
@@ -745,9 +823,14 @@ export function App() {
                     tempUnit={tempUnit}
                     historyCpu={historyCpu}
                     historyGpu={historyGpu}
+                    historyCpuTemp={historyCpuTemp}
+                    historyGpuTemp={historyGpuTemp}
                     historyRpm={historyRpm}
+                    reconnecting={reconnecting}
+                    conflictErr={conflictErr}
+                    onDismissConflictErr={() => setConflictErr(null)}
                     onSaveConfig={handleSaveConfig}
-                    onRefreshStatus={poll}
+                    onRefreshStatus={() => poll(true)}
                     onOverride={handleOverride}
                     onReconnect={handleReconnect}
                     onStopConflicts={handleStopConflicts}
@@ -792,6 +875,7 @@ export function App() {
                       await poll();
                     }}
                     autoScanToken={scanTrigger}
+                    onAutoScanHandled={() => setScanTrigger(0)}
                     updateResult={updateResult}
                     onUpdateResult={setUpdateResult}
                     isElevated={status.is_elevated ?? false}

@@ -1,10 +1,24 @@
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx) {
+    sharedAudioCtx = new AudioCtx();
+  }
+  return sharedAudioCtx;
+}
+
 export function playSwitchChime(direction: "up" | "down" | "neutral"): void {
   try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+      return;
+    }
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -26,7 +40,8 @@ export function playSwitchChime(direction: "up" | "down" | "neutral"): void {
     osc.start(now);
     osc.stop(now + 0.15);
     osc.onended = () => {
-      void ctx.close().catch(() => {});
+      osc.disconnect();
+      gain.disconnect();
     };
   } catch {
     // Audio playback unavailable or blocked

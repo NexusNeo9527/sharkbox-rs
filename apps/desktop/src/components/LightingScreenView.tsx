@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  Download,
   ImagePlus,
   Monitor,
   Plus,
@@ -35,6 +34,8 @@ import {
   t,
 } from "../lib/i18n";
 import { SelectField, Switch } from "./ui";
+import { hexToRgb, RGB_COLOR_PRESETS, RgbEffectPicker, rgbToHex } from "./RgbEffectPicker";
+import { JsonShareModal } from "./JsonShareModal";
 
 interface Props {
   config: AppConfig;
@@ -44,7 +45,6 @@ interface Props {
   onSetLcd: (on: boolean) => Promise<void>;
 }
 
-const COLOR_PRESETS = ["#10D998", "#0EA5E9", "#8B5CF6", "#E5484D", "#E5A00D", "#F4F4F5"];
 const LCD_W = 428;
 const LCD_H = 142;
 
@@ -71,12 +71,19 @@ function rgbaToRgb565BeBase64(rgba: Uint8ClampedArray): string {
   return bytesToBase64(out);
 }
 
-function hexToRgb(hex: string): [number, number, number] {
-  const c = hex.replace("#", "");
+function clampWpOffset(
+  img: HTMLImageElement,
+  zoom: number,
+  ox: number,
+  oy: number,
+): [number, number] {
+  const coverScale = Math.max(LCD_W / img.width, LCD_H / img.height);
+  const scale = coverScale * zoom;
+  const maxX = Math.max(0, (img.width * scale - LCD_W) / 2);
+  const maxY = Math.max(0, (img.height * scale - LCD_H) / 2);
   return [
-    parseInt(c.slice(0, 2), 16) || 0,
-    parseInt(c.slice(2, 4), 16) || 0,
-    parseInt(c.slice(4, 6), 16) || 0,
+    Math.max(-maxX, Math.min(maxX, ox)),
+    Math.max(-maxY, Math.min(maxY, oy)),
   ];
 }
 
@@ -95,7 +102,15 @@ export const LightingScreenView: React.FC<Props> = ({
     status.device.rgb_effect?.brightness ?? 80,
   );
   const [speed, setSpeed] = useState<number>(status.device.rgb_effect?.speed ?? 10);
-  const [hex, setHex] = useState<string>("#10D998");
+  const [hex, setHex] = useState<string>(() =>
+    status.device.rgb_effect
+      ? rgbToHex(
+          status.device.rgb_effect.r,
+          status.device.rgb_effect.g,
+          status.device.rgb_effect.b,
+        )
+      : "#10D998",
+  );
   const [lcdOn, setLcdOn] = useState<boolean>(status.device.lcd_switch ?? true);
   const [selectedTplId, setSelectedTplId] = useState<string>(
     config.active_lcd_template_id ?? config.lcd_templates?.[0]?.id ?? "gaming",
@@ -107,19 +122,75 @@ export const LightingScreenView: React.FC<Props> = ({
     status.device.decorative_light?.brightness ?? 80,
   );
   const [decoSpeed, setDecoSpeed] = useState<number>(status.device.decorative_light?.speed ?? 30);
-  const [decoHex, setDecoHex] = useState<string>("#10D998");
+  const [decoHex, setDecoHex] = useState<string>(() =>
+    status.device.decorative_light
+      ? rgbToHex(
+          status.device.decorative_light.r,
+          status.device.decorative_light.g,
+          status.device.decorative_light.b,
+        )
+      : "#10D998",
+  );
   const [gearIdx, setGearIdx] = useState<number>(status.device.gear_light?.gear ?? 1);
   const [gearMode, setGearMode] = useState<number>(status.device.gear_light?.mode ?? 1);
   const [gearBrightness, setGearBrightness] = useState<number>(
     status.device.gear_light?.brightness ?? 80,
   );
-  const [gearHex, setGearHex] = useState<string>("#0EA5E9");
+  const [gearHex, setGearHex] = useState<string>(() =>
+    status.device.gear_light
+      ? rgbToHex(
+          status.device.gear_light.r,
+          status.device.gear_light.g,
+          status.device.gear_light.b,
+        )
+      : "#0EA5E9",
+  );
   const [toast, setToast] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+
+  const devRgbSw = status.device.rgb_switch;
+  const devLcdSw = status.device.lcd_switch;
+  const devRgbEff = status.device.rgb_effect;
+  const devRgbEffSig = devRgbEff
+    ? `${devRgbEff.mode}:${devRgbEff.brightness}:${devRgbEff.speed}:${devRgbEff.r}:${devRgbEff.g}:${devRgbEff.b}`
+    : "";
+
+  useEffect(() => {
+    if (typeof devRgbSw === "boolean") {
+      setRgbOn(devRgbSw);
+    }
+  }, [devRgbSw]);
+
+  useEffect(() => {
+    if (typeof devLcdSw === "boolean") {
+      setLcdOn(devLcdSw);
+    }
+  }, [devLcdSw]);
+
+  useEffect(() => {
+    if (!devRgbEff) return;
+    setMode(devRgbEff.mode);
+    setBrightness(devRgbEff.brightness);
+    setSpeed(devRgbEff.speed);
+    setHex(rgbToHex(devRgbEff.r, devRgbEff.g, devRgbEff.b));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [devRgbEffSig]);
 
   // LCD template share/import modal
   const [tplShareModal, setTplShareModal] = useState<"export" | "import" | null>(null);
   const [tplJsonText, setTplJsonText] = useState("");
   const [tplJsonErr, setTplJsonErr] = useState<string | null>(null);
+  const [confirmDeleteTpl, setConfirmDeleteTpl] = useState(false);
+
+  useEffect(() => {
+    setConfirmDeleteTpl(false);
+  }, [selectedTplId]);
+
+  useEffect(() => {
+    if (!confirmDeleteTpl) return;
+    const tmr = setTimeout(() => setConfirmDeleteTpl(false), 3000);
+    return () => clearTimeout(tmr);
+  }, [confirmDeleteTpl]);
 
   // Custom 428x142 LCD wallpaper cropper & uploader
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -168,9 +239,16 @@ export const LightingScreenView: React.FC<Props> = ({
     e.target.value = "";
   };
 
+  const [confirmBleWpUpload, setConfirmBleWpUpload] = useState(false);
+
   const handleUploadWallpaper = async () => {
     const canvas = canvasRef.current;
     if (!canvas || !wpImage) return;
+    if (status.device.transport_kind === "Ble" && !confirmBleWpUpload) {
+      setConfirmBleWpUpload(true);
+      return;
+    }
+    setConfirmBleWpUpload(false);
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     setWpErr(null);
@@ -178,14 +256,20 @@ export const LightingScreenView: React.FC<Props> = ({
       const pixels = ctx.getImageData(0, 0, LCD_W, LCD_H).data;
       const rgb565_base64 = rgbaToRgb565BeBase64(pixels);
       await api.uploadLcdWallpaper({ rgb565_base64, slot: wpSlot });
-      showToast(t(lang, "已开始分片上传壁纸 (0xC4/0xC6)", "Wallpaper upload started"));
+      showToast(t(lang, "已开始分片上传壁纸", "Wallpaper upload started"));
     } catch (e) {
       setWpErr(e instanceof Error ? e.message : String(e));
     }
   };
 
   const coolerName =
-    status.device.model === "Brb03" ? "BRB03" : "BRB02";
+    status.device.model === "Brb03"
+      ? "BRB03"
+      : status.device.model === "GenericJieLi"
+        ? t(lang, "杰理散热器", "JieLi Cooler")
+        : status.device.model === "Unknown"
+          ? t(lang, "智能散热器", "Smart Cooler")
+          : "BRB02";
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -195,17 +279,29 @@ export const LightingScreenView: React.FC<Props> = ({
   const applyRgb = async (overrideSwitch?: boolean) => {
     const sw = overrideSwitch ?? rgbOn;
     const [r, g, b] = hexToRgb(hex);
-    await onSetRgb(sw, {
-      mode,
-      sub_mode: 1,
-      param: 2750,
-      brightness,
-      speed,
-      r,
-      g,
-      b,
-    });
-    showToast(t(lang, "已下发灯效配置", "Lighting applied"));
+    setActionErr(null);
+    try {
+      await onSetRgb(sw, {
+        mode,
+        sub_mode: 1,
+        param: 2750,
+        brightness,
+        speed,
+        r,
+        g,
+        b,
+      });
+      if (overrideSwitch !== undefined) {
+        setRgbOn(overrideSwitch);
+      }
+      showToast(t(lang, "已下发灯效配置", "Lighting applied"));
+    } catch (e) {
+      setActionErr(
+        e instanceof Error
+          ? e.message
+          : t(lang, "下发灯效配置失败", "Failed to apply lighting"),
+      );
+    }
   };
 
   const tel = status.telemetry;
@@ -301,6 +397,7 @@ export const LightingScreenView: React.FC<Props> = ({
   };
 
   const handleApplyLcdLayout = async () => {
+    setActionErr(null);
     try {
       await onSaveConfig({
         ...config,
@@ -312,9 +409,9 @@ export const LightingScreenView: React.FC<Props> = ({
         flag: activeTpl.flag,
         slots: activeTpl.slots,
       });
-      showToast(t(lang, "已下发 LCD 布局模板 (0xC2)", "LCD layout applied (0xC2)"));
+      showToast(t(lang, "已下发 LCD 布局模板", "LCD layout applied"));
     } catch (e) {
-      showToast(
+      setActionErr(
         e instanceof Error
           ? e.message
           : t(lang, "下发 LCD 布局失败", "Failed to apply LCD layout"),
@@ -343,7 +440,7 @@ export const LightingScreenView: React.FC<Props> = ({
     const id = `tpl-${Date.now()}`;
     const dup: LcdLayoutTemplate = {
       id,
-      name: `${activeTpl.name} 副本`,
+      name: `${activeTpl.name} ${t(lang, "副本", "Copy")}`,
       flag: activeTpl.flag,
       slots: activeTpl.slots.map((s) => ({ ...s })),
     };
@@ -393,7 +490,29 @@ export const LightingScreenView: React.FC<Props> = ({
         )}
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+      {actionErr && (
+        <div
+          role="alert"
+          className="rounded-lg px-3.5 py-2 text-[12px] flex items-center justify-between gap-3"
+          style={{
+            backgroundColor: "var(--sb-danger-soft)",
+            border: "1px solid var(--sb-danger-border)",
+            color: "var(--sb-danger)",
+          }}
+        >
+          <span className="min-w-0 truncate">{actionErr}</span>
+          <button
+            type="button"
+            onClick={() => setActionErr(null)}
+            className="w-5 h-5 rounded inline-flex items-center justify-center shrink-0 hover:opacity-80 cursor-pointer"
+            aria-label={t(lang, "关闭错误提示", "Dismiss error")}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
         {/* RGB Control Panel */}
         <section className="sb-surface p-5 flex flex-col justify-between gap-5 overflow-hidden relative">
           {/* Live LED preview strip */}
@@ -407,7 +526,7 @@ export const LightingScreenView: React.FC<Props> = ({
               boxShadow: rgbOn ? `0 0 18px ${hex}88, 0 2px 10px ${hex}55` : "none",
             }}
           />
-          <div className="space-y-5">
+          <div className="space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <span
@@ -436,9 +555,19 @@ export const LightingScreenView: React.FC<Props> = ({
                 checked={rgbOn}
                 label="Toggle RGB"
                 onChange={async (next) => {
+                  setActionErr(null);
                   setRgbOn(next);
-                  await onSetRgb(next);
-                  showToast(next ? t(lang, "已开启灯效", "RGB On") : t(lang, "已关闭灯效", "RGB Off"));
+                  try {
+                    await onSetRgb(next);
+                    showToast(next ? t(lang, "已开启灯效", "RGB On") : t(lang, "已关闭灯效", "RGB Off"));
+                  } catch (e) {
+                    setRgbOn(!next);
+                    setActionErr(
+                      e instanceof Error
+                        ? e.message
+                        : t(lang, "切换灯效失败", "Failed to toggle RGB"),
+                    );
+                  }
                 }}
               />
             </div>
@@ -461,135 +590,73 @@ export const LightingScreenView: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Mode selector */}
-          <div className="space-y-2">
-            <span className="text-[11px] font-medium sb-text-2 block">
-              {t(lang, "模式", "Mode")}
-            </span>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-              {RGB_MODES.map((m) => {
-                const active = mode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    onClick={() => setMode(m.id)}
-                    className="h-8 px-2.5 rounded-md text-[12px] font-medium transition-colors cursor-pointer"
-                    style={
-                      active
-                        ? {
-                            backgroundColor: "var(--sb-accent-soft)",
-                            color: "var(--sb-text)",
-                            border: "1px solid var(--sb-accent-border)",
-                          }
-                        : {
-                            backgroundColor: "var(--sb-panel-2)",
-                            color: "var(--sb-text-2)",
-                            border: "1px solid var(--sb-border)",
-                          }
-                    }
-                  >
-                    {lang === "en-US" ? m.en : m.zh}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Color picker */}
-          <div className="space-y-2">
+          {/* Visual live RGB lightbar preview */}
+          <div
+            className="rounded-xl p-3.5 space-y-2.5"
+            style={{
+              backgroundColor: "var(--sb-panel-2)",
+              border: `1px solid ${rgbOn ? `${hex}44` : "var(--sb-border)"}`,
+            }}
+          >
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium sb-text-2">{t(lang, "颜色", "Color")}</span>
-              <span className="sb-mono sb-text-2">{hex}</span>
+              <span className="font-medium sb-text-2">
+                {rgbOn
+                  ? (RGB_MODES.find((m) => m.id === mode)
+                      ? t(
+                          lang,
+                          RGB_MODES.find((m) => m.id === mode)!.zh,
+                          RGB_MODES.find((m) => m.id === mode)!.en,
+                        )
+                      : `Mode ${mode}`)
+                  : t(lang, "灯效已关闭", "Lighting Off")}
+              </span>
+              <span className="sb-mono text-[10.5px] sb-muted">
+                {rgbOn
+                  ? `${hex.toUpperCase()} · ${brightness}%`
+                  : t(lang, "点击「应用灯效」自动开启", "Click Apply to enable")}
+              </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {COLOR_PRESETS.map((c) => {
-                const selected = hex.toUpperCase() === c.toUpperCase();
-                const isLightSwatch = c.toUpperCase() === "#F4F4F5";
-                return (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setHex(c)}
-                    className="w-8 h-8 rounded-lg cursor-pointer transition-transform hover:scale-105 inline-flex items-center justify-center"
-                    style={{
-                      backgroundColor: c,
-                      boxShadow: selected ? `0 0 12px ${c}66` : undefined,
-                      border: selected
-                        ? "2px solid var(--sb-text)"
-                        : "1px solid var(--sb-border-strong)",
-                    }}
-                    aria-label={`Color ${c}`}
-                    aria-pressed={selected}
-                  >
-                    {selected && (
-                      <Check
-                        className="w-3.5 h-3.5"
-                        style={{ color: isLightSwatch ? "#0f172a" : "#ffffff" }}
-                      />
-                    )}
-                  </button>
-                );
-              })}
-              <span
-                className="h-5 w-px mx-0.5"
-                style={{ backgroundColor: "var(--sb-border)" }}
-              />
-              <label
-                className="inline-flex items-center gap-2 h-8 px-2.5 rounded-lg cursor-pointer text-[11.5px] font-medium sb-text-2 hover:text-[var(--sb-text)] transition-colors"
+            <div
+              className="h-3 rounded-full overflow-hidden relative"
+              style={{
+                backgroundColor: "var(--sb-bg)",
+                border: "1px solid var(--sb-border)",
+              }}
+            >
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  rgbOn ? "sb-rgb-breathe" : ""
+                }`}
                 style={{
-                  backgroundColor: "var(--sb-panel-2)",
-                  border: "1px solid var(--sb-border)",
+                  width: rgbOn ? `${Math.max(12, brightness)}%` : "100%",
+                  background: rgbOn
+                    ? `linear-gradient(90deg, ${hex}99, ${hex}, ${hex}cc)`
+                    : "var(--sb-track)",
+                  opacity: rgbOn ? 1 : 0.35,
+                  boxShadow: rgbOn ? `0 0 18px ${hex}aa` : "none",
                 }}
-              >
-                <span
-                  className="w-4 h-4 rounded-sm shrink-0"
-                  style={{
-                    backgroundColor: hex,
-                    border: "1px solid var(--sb-border-strong)",
-                  }}
-                />
-                <span>{t(lang, "自定义", "Custom")}</span>
-                <input
-                  type="color"
-                  value={hex}
-                  onChange={(e) => setHex(e.target.value.toUpperCase())}
-                  className="sr-only"
-                />
-              </label>
+              />
             </div>
           </div>
 
-          {/* Brightness & Speed */}
-          <div className="grid grid-cols-2 gap-4 text-[12px]">
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-[11px]">
-                <span className="sb-text-2 font-medium">{t(lang, "亮度", "Brightness")}</span>
-                <span className="sb-mono">{brightness}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={brightness}
-                onChange={(e) => setBrightness(Number(e.target.value))}
-                className="w-full"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-[11px]">
-                <span className="sb-text-2 font-medium">{t(lang, "速度", "Speed")}</span>
-                <span className="sb-mono">{speed}</span>
-              </div>
-              <input
-                type="range"
-                min={1}
-                max={100}
-                value={speed}
-                onChange={(e) => setSpeed(Number(e.target.value))}
-                className="w-full"
-              />
-            </div>
-          </div>
+          <div
+            className={`space-y-5 transition-opacity duration-200 ${
+              rgbOn ? "opacity-100" : "opacity-70"
+            }`}
+          >
+          <RgbEffectPicker
+            lang={lang}
+            mode={mode}
+            hex={hex}
+            brightness={brightness}
+            speed={speed}
+            onChange={(patch) => {
+              if (patch.mode !== undefined) setMode(patch.mode);
+              if (patch.hex !== undefined) setHex(patch.hex.toUpperCase());
+              if (patch.brightness !== undefined) setBrightness(patch.brightness);
+              if (patch.speed !== undefined) setSpeed(patch.speed);
+            }}
+          />
 
           {/* WASAPI AudioSync Live Panel */}
           {mode === 7 && (
@@ -597,7 +664,7 @@ export const LightingScreenView: React.FC<Props> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   <Volume2 className="w-3.5 h-3.5" style={{ color: "var(--sb-accent)" }} />
-                  {t(lang, "WASAPI 音频律动 (0x15)", "WASAPI AudioSync (0x15)")}
+                  {t(lang, "系统音频律动", "System Audio Sync")}
                 </span>
                 <div className="flex items-center gap-2">
                   <span className="sb-mono text-[11px] sb-text-2">
@@ -656,13 +723,18 @@ export const LightingScreenView: React.FC<Props> = ({
           )}
 
           </div>
+          </div>
 
           <div
             className="pt-3.5 flex items-center justify-between gap-3"
             style={{ borderTop: "1px solid var(--sb-border)" }}
           >
             <span className="text-[11px] sb-muted">
-              {t(lang, "修改参数后点击应用下发至设备", "Apply changes to push effect to BRB02")}
+              {t(
+                lang,
+                `修改参数后点击应用下发至 ${coolerName}`,
+                `Apply changes to push effect to ${coolerName}`,
+              )}
             </span>
             <button onClick={() => applyRgb(true)} className="sb-btn-primary">
               {t(lang, "应用灯效", "Apply Lighting")}
@@ -688,9 +760,19 @@ export const LightingScreenView: React.FC<Props> = ({
                   checked={lcdOn}
                   label="Toggle LCD"
                   onChange={async (next) => {
+                    setActionErr(null);
                     setLcdOn(next);
-                    await onSetLcd(next);
-                    showToast(next ? t(lang, "已开启屏幕", "LCD On") : t(lang, "已关闭屏幕", "LCD Off"));
+                    try {
+                      await onSetLcd(next);
+                      showToast(next ? t(lang, "已开启屏幕", "LCD On") : t(lang, "已关闭屏幕", "LCD Off"));
+                    } catch (e) {
+                      setLcdOn(!next);
+                      setActionErr(
+                        e instanceof Error
+                          ? e.message
+                          : t(lang, "切换屏幕失败", "Failed to toggle LCD"),
+                      );
+                    }
                   }}
                 />
               </div>
@@ -779,7 +861,7 @@ export const LightingScreenView: React.FC<Props> = ({
             <div className="space-y-2.5 pt-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-medium sb-text-2">
-                  {t(lang, "屏幕布局模板 (0xC2)", "Layout Templates (0xC2)")}
+                  {t(lang, "屏幕布局模板", "Layout Templates")}
                 </span>
                 <div className="flex items-center gap-1">
                   <button
@@ -819,13 +901,35 @@ export const LightingScreenView: React.FC<Props> = ({
                     <Upload className="w-3 h-3" />
                   </button>
                   <button
+                    type="button"
                     disabled={lcdTemplates.length <= 1}
-                    onClick={handleDeleteTemplate}
-                    className="sb-btn-ghost !h-6 !px-1.5 text-[11px] disabled:opacity-30"
-                    style={{ color: lcdTemplates.length > 1 ? "var(--sb-danger)" : undefined }}
-                    title={t(lang, "删除模板", "Delete template")}
+                    onClick={() => {
+                      if (!confirmDeleteTpl) {
+                        setConfirmDeleteTpl(true);
+                        return;
+                      }
+                      setConfirmDeleteTpl(false);
+                      void handleDeleteTemplate();
+                    }}
+                    className={`sb-btn-ghost !h-6 text-[11px] disabled:opacity-30 ${
+                      confirmDeleteTpl ? "!px-2 font-semibold" : "!px-1.5"
+                    }`}
+                    style={{
+                      color: lcdTemplates.length > 1 ? "var(--sb-danger)" : undefined,
+                      backgroundColor: confirmDeleteTpl ? "var(--sb-danger-soft)" : undefined,
+                      borderColor: confirmDeleteTpl ? "var(--sb-danger-border)" : undefined,
+                    }}
+                    title={
+                      confirmDeleteTpl
+                        ? t(lang, "再次点击确认删除模板", "Click again to confirm deletion")
+                        : t(lang, "删除模板", "Delete template")
+                    }
                   >
-                    <Trash2 className="w-3 h-3" />
+                    {confirmDeleteTpl ? (
+                      t(lang, "确认删除?", "Confirm?")
+                    ) : (
+                      <Trash2 className="w-3 h-3" />
+                    )}
                   </button>
                 </div>
               </div>
@@ -1108,7 +1212,7 @@ export const LightingScreenView: React.FC<Props> = ({
                 width={LCD_W}
                 height={LCD_H}
                 className="w-full h-auto block select-none"
-                style={{ cursor: wpImage ? "grab" : "default" }}
+                style={{ cursor: wpImage ? (wpDragging ? "grabbing" : "grab") : "default" }}
                 onPointerDown={(e) => {
                   if (!wpImage) return;
                   e.currentTarget.setPointerCapture(e.pointerId);
@@ -1120,15 +1224,21 @@ export const LightingScreenView: React.FC<Props> = ({
                   });
                 }}
                 onPointerMove={(e) => {
-                  if (!wpDragging) return;
+                  if (!wpDragging || !wpImage) return;
                   const rect = e.currentTarget.getBoundingClientRect();
                   const sx = LCD_W / rect.width;
                   const sy = LCD_H / rect.height;
-                  setWpOffsetX(wpDragging.ox + (e.clientX - wpDragging.x) * sx);
-                  setWpOffsetY(wpDragging.oy + (e.clientY - wpDragging.y) * sy);
+                  const [cx, cy] = clampWpOffset(
+                    wpImage,
+                    wpZoom,
+                    wpDragging.ox + (e.clientX - wpDragging.x) * sx,
+                    wpDragging.oy + (e.clientY - wpDragging.y) * sy,
+                  );
+                  setWpOffsetX(cx);
+                  setWpOffsetY(cy);
                 }}
                 onPointerUp={() => setWpDragging(null)}
-                onPointerLeave={() => setWpDragging(null)}
+                onPointerCancel={() => setWpDragging(null)}
               />
               {!wpImage && (
                 <span className="absolute text-[12px] text-[#6c7584] pointer-events-none">
@@ -1142,7 +1252,7 @@ export const LightingScreenView: React.FC<Props> = ({
                 <div className="flex justify-between sb-mono">
                   <span>
                     {status.wallpaper_upload.uploading
-                      ? t(lang, "正在分片上传 (0xA4:0xC6)...", "Uploading frames...")
+                      ? t(lang, "正在分片上传壁纸...", "Uploading wallpaper...")
                       : status.wallpaper_upload.last_error
                         ? t(lang, "上传失败", "Upload failed")
                         : t(lang, "上传完成", "Upload complete")}
@@ -1204,7 +1314,15 @@ export const LightingScreenView: React.FC<Props> = ({
                 step={0.05}
                 value={wpZoom}
                 disabled={!wpImage}
-                onChange={(e) => setWpZoom(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextZoom = Number(e.target.value);
+                  setWpZoom(nextZoom);
+                  if (wpImage) {
+                    const [cx, cy] = clampWpOffset(wpImage, nextZoom, wpOffsetX, wpOffsetY);
+                    setWpOffsetX(cx);
+                    setWpOffsetY(cy);
+                  }
+                }}
                 className="w-full"
               />
             </div>
@@ -1238,26 +1356,40 @@ export const LightingScreenView: React.FC<Props> = ({
               </button>
               <button
                 type="button"
-                disabled={!wpImage || !status.device.connected || !!status.wallpaper_upload?.uploading}
-                onClick={handleUploadWallpaper}
+                disabled={
+                  !wpImage ||
+                  !status.device.connected ||
+                  status.device.capabilities?.supports_lcd_wallpaper === false ||
+                  !!status.wallpaper_upload?.uploading
+                }
+                onClick={() => void handleUploadWallpaper()}
                 className="sb-btn-primary flex-1 !h-8 text-[11.5px] disabled:opacity-40"
               >
-                {t(lang, "上传壁纸", "Upload")}
+                {confirmBleWpUpload
+                  ? t(lang, "蓝牙较慢，确认上传?", "BLE is slow — Confirm?")
+                  : t(lang, "上传壁纸", "Upload")}
               </button>
             </div>
             <p className="text-[10.5px] sb-muted leading-relaxed">
-              {t(
-                lang,
-                "使用 0xC4 + 0xA4:0xC6 分片上传（约 2096 包，121,552 字节），建议通过 USB 有线传输。",
-                "Uses 0xC4 + 0xA4:0xC6 chunked frames (121,552B). USB connection recommended.",
-              )}
+              {status.device.transport_kind === "Ble"
+                ? t(
+                    lang,
+                    "当前为蓝牙连接，上传 121KB 壁纸耗时较长，建议插上 USB 数据线传输。",
+                    "Connected over BLE — uploading a 121KB wallpaper may take several minutes. USB is recommended.",
+                  )
+                : t(
+                    lang,
+                    "图像将裁剪转换为 428×142 RGB565 格式分片上传至散热器，建议通过 USB 有线传输。",
+                    "Images are converted to 428×142 RGB565 and streamed to the cooler. USB connection recommended.",
+                  )}
             </p>
           </div>
         </div>
       </section>
 
-      {/* BRB03 Decorative Strip & Gear Indicator Lights (0x17 / 0x19) */}
-      {status.device.model === "Brb03" && (
+      {/* BRB03 Decorative Strip & Gear Indicator Lights */}
+      {(Boolean(status.device.capabilities?.supports_brb03_lights) ||
+        status.device.model === "Brb03") && (
         <section className="sb-surface p-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -1266,16 +1398,13 @@ export const LightingScreenView: React.FC<Props> = ({
                 {t(lang, "BRB03 装饰灯与档位灯", "BRB03 Decorative & Gear Lights")}
               </h2>
             </div>
-            <span className="sb-mono text-[10px] sb-muted px-1.5 py-0.5 rounded" style={{ backgroundColor: "var(--sb-panel-2)", border: "1px solid var(--sb-border)" }}>
-              0x17 / 0x19
-            </span>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="sb-inset p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-[12.5px] font-medium">
-                  {t(lang, "装饰灯带 (0x17)", "Decorative Strip (0x17)")}
+                  {t(lang, "装饰灯带", "Decorative Strip")}
                 </span>
                 <span className="sb-mono text-[11px] sb-text-2">{decoHex}</span>
               </div>
@@ -1337,7 +1466,7 @@ export const LightingScreenView: React.FC<Props> = ({
               </div>
               <div className="flex items-center justify-between gap-2 pt-1">
                 <div className="flex items-center gap-1.5">
-                  {COLOR_PRESETS.slice(0, 4).map((c) => (
+                  {RGB_COLOR_PRESETS.slice(0, 4).map((c) => (
                     <button
                       key={c}
                       onClick={() => setDecoHex(c)}
@@ -1386,7 +1515,7 @@ export const LightingScreenView: React.FC<Props> = ({
             <div className="sb-inset p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-[12.5px] font-medium">
-                  {t(lang, "档位指示灯 (0x19)", "Gear Indicator Light (0x19)")}
+                  {t(lang, "档位指示灯", "Gear Indicator Light")}
                 </span>
                 <span className="sb-mono text-[11px] sb-text-2">{gearHex}</span>
               </div>
@@ -1433,7 +1562,7 @@ export const LightingScreenView: React.FC<Props> = ({
               </div>
               <div className="flex items-center justify-between gap-2 pt-1">
                 <div className="flex items-center gap-1.5">
-                  {COLOR_PRESETS.slice(0, 4).map((c) => (
+                  {RGB_COLOR_PRESETS.slice(0, 4).map((c) => (
                     <button
                       key={c}
                       onClick={() => setGearHex(c)}
@@ -1480,115 +1609,53 @@ export const LightingScreenView: React.FC<Props> = ({
       )}
 
       {/* LCD Template JSON Export / Import Modal */}
-      {tplShareModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 sb-modal-backdrop"
-          onClick={() => setTplShareModal(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={
-              tplShareModal === "export"
-                ? t(lang, "分享 LCD 布局模板", "Share LCD Template")
-                : t(lang, "导入 LCD 布局模板", "Import LCD Template")
+      <JsonShareModal
+        open={tplShareModal !== null}
+        mode={tplShareModal ?? "export"}
+        lang={lang}
+        title={
+          tplShareModal === "export"
+            ? t(lang, "分享 LCD 布局模板", "Share LCD Template")
+            : t(lang, "导入 LCD 布局模板", "Import LCD Template")
+        }
+        value={tplJsonText}
+        onChangeValue={(v) => {
+          setTplJsonText(v);
+          setTplJsonErr(null);
+        }}
+        placeholder='{"id":"custom","name":"My Layout","flag":0,"slots":[...]}'
+        downloadFilename={`lcd-template-${activeTpl.id}.json`}
+        error={tplJsonErr}
+        importButtonLabel={t(lang, "导入并选中", "Import")}
+        onClose={() => setTplShareModal(null)}
+        onImport={async () => {
+          try {
+            const parsed = JSON.parse(tplJsonText) as LcdLayoutTemplate;
+            if (!parsed.name || !Array.isArray(parsed.slots) || parsed.slots.length === 0) {
+              throw new Error(t(lang, "模板缺少 name 或 slots 字段", "Invalid template JSON"));
             }
-            className="w-full max-w-lg sb-modal-panel p-5 space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold">
-                {tplShareModal === "export"
-                  ? t(lang, "分享 LCD 布局模板", "Share LCD Template")
-                  : t(lang, "导入 LCD 布局模板", "Import LCD Template")}
-              </h3>
-              <button
-                onClick={() => setTplShareModal(null)}
-                className="sb-btn-ghost !w-7 !h-7 !p-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <textarea
-              value={tplJsonText}
-              onChange={(e) => setTplJsonText(e.target.value)}
-              readOnly={tplShareModal === "export"}
-              rows={10}
-              placeholder='{"id":"custom","name":"My Layout","flag":0,"slots":[...]}'
-              className="sb-input !h-auto py-2 sb-mono !text-[11px]"
-            />
-            {tplJsonErr && (
-              <p className="text-[11.5px]" style={{ color: "var(--sb-danger)" }}>
-                {tplJsonErr}
-              </p>
-            )}
-            <div className="flex justify-end gap-2">
-              {tplShareModal === "export" ? (
-                <>
-                  <button
-                    className="sb-btn-secondary"
-                    onClick={() => {
-                      const blob = new Blob([tplJsonText], { type: "application/json" });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement("a");
-                      a.href = url;
-                      a.download = `lcd-template-${activeTpl.id}.json`;
-                      a.click();
-                      URL.revokeObjectURL(url);
-                    }}
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    {t(lang, "下载 JSON", "Download")}
-                  </button>
-                  <button
-                    className="sb-btn-primary"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(tplJsonText).catch(() => {});
-                      showToast(t(lang, "已复制模板 JSON", "Copied template JSON"));
-                    }}
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    {t(lang, "复制", "Copy")}
-                  </button>
-                </>
-              ) : (
-                <button
-                  className="sb-btn-primary"
-                  onClick={async () => {
-                    try {
-                      const parsed = JSON.parse(tplJsonText) as LcdLayoutTemplate;
-                      if (!parsed.name || !Array.isArray(parsed.slots) || parsed.slots.length === 0) {
-                        throw new Error(t(lang, "模板缺少 name 或 slots 字段", "Invalid template JSON"));
-                      }
-                      const id = lcdTemplates.some((x) => x.id === parsed.id)
-                        ? `tpl-${Date.now()}`
-                        : parsed.id || `tpl-${Date.now()}`;
-                      const nextTpl: LcdLayoutTemplate = {
-                        id,
-                        name: parsed.name,
-                        flag: typeof parsed.flag === "number" ? parsed.flag : 0,
-                        slots: parsed.slots.slice(0, 3),
-                      };
-                      await onSaveConfig({
-                        ...config,
-                        active_lcd_template_id: id,
-                        lcd_templates: [...lcdTemplates, nextTpl],
-                      });
-                      setSelectedTplId(id);
-                      setTplShareModal(null);
-                      showToast(t(lang, "已导入 LCD 模板", "LCD template imported"));
-                    } catch (e) {
-                      setTplJsonErr(e instanceof Error ? e.message : String(e));
-                    }
-                  }}
-                >
-                  {t(lang, "导入并选中", "Import")}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+            const id = lcdTemplates.some((x) => x.id === parsed.id)
+              ? `tpl-${Date.now()}`
+              : parsed.id || `tpl-${Date.now()}`;
+            const nextTpl: LcdLayoutTemplate = {
+              id,
+              name: parsed.name,
+              flag: typeof parsed.flag === "number" ? Math.round(parsed.flag) : 0,
+              slots: parsed.slots.slice(0, 3),
+            };
+            await onSaveConfig({
+              ...config,
+              active_lcd_template_id: id,
+              lcd_templates: [...lcdTemplates, nextTpl],
+            });
+            setSelectedTplId(id);
+            setTplShareModal(null);
+            showToast(t(lang, "已导入 LCD 模板", "LCD template imported"));
+          } catch (e) {
+            setTplJsonErr(e instanceof Error ? e.message : String(e));
+          }
+        }}
+      />
     </div>
   );
 };

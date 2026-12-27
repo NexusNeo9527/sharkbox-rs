@@ -677,11 +677,25 @@ impl Win32UsbHidTransport {
                             } else if wait == WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
                                 unsafe {
                                     let _ = CancelIoEx(reader_handle.raw(), Some(&overlapped));
+                                    let mut transferred = 0u32;
+                                    let _ = GetOverlappedResult(
+                                        reader_handle.raw(),
+                                        &overlapped,
+                                        &mut transferred,
+                                        true,
+                                    );
                                 }
                                 break;
                             } else {
                                 unsafe {
                                     let _ = CancelIoEx(reader_handle.raw(), Some(&overlapped));
+                                    let mut transferred = 0u32;
+                                    let _ = GetOverlappedResult(
+                                        reader_handle.raw(),
+                                        &overlapped,
+                                        &mut transferred,
+                                        true,
+                                    );
                                 }
                                 warn!(wait = wait.0, "USB HID reader WaitForMultipleObjects failed");
                                 break;
@@ -818,6 +832,13 @@ impl CoolerTransport for Win32UsbHidTransport {
                     if wait != WAIT_OBJECT_0 {
                         unsafe {
                             let _ = CancelIoEx(handle.raw(), Some(&overlapped));
+                            let mut transferred = 0u32;
+                            let _ = GetOverlappedResult(
+                                handle.raw(),
+                                &overlapped,
+                                &mut transferred,
+                                true,
+                            );
                         }
                         return Err(TransportError::Usb(format!(
                             "USB HID WriteFile timed out or failed (wait={})",

@@ -4,8 +4,8 @@ import {
   ArrowUp,
   BatteryMedium,
   Check,
-  Copy,
-  Download,
+  ChevronDown,
+  ChevronUp,
   FolderOpen,
   FolderPlus,
   Moon,
@@ -38,25 +38,11 @@ import {
   formatCoolingAction,
   formatRgbAction,
   formatRuleTraceStatus,
-  RGB_MODES,
   t,
 } from "../lib/i18n";
-import { SelectField, Switch } from "./ui";
-
-const RGB_COLOR_PRESETS = ["#10D998", "#0EA5E9", "#8B5CF6", "#E5484D", "#E5A00D", "#F4F4F5"];
-
-function hexToRgb(hex: string): [number, number, number] {
-  const c = hex.replace("#", "");
-  return [
-    parseInt(c.slice(0, 2), 16) || 0,
-    parseInt(c.slice(2, 4), 16) || 0,
-    parseInt(c.slice(4, 6), 16) || 0,
-  ];
-}
-
-function rgbToHex(r: number, g: number, b: number): string {
-  return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`.toUpperCase();
-}
+import { Modal, SelectField, Switch } from "./ui";
+import { hexToRgb, RgbEffectPicker, rgbToHex } from "./RgbEffectPicker";
+import { JsonShareModal } from "./JsonShareModal";
 
 function defaultRgbEffect(): RgbEffectConfig {
   return {
@@ -110,15 +96,16 @@ interface Props {
 
 type DiagTab = "live" | "history" | "simulate";
 
-function makeEmptyRule(priority = 600): PriorityRule {
+function makeEmptyRule(priority = 600, lang = "zh-CN"): PriorityRule {
   return {
     id: `rule-${Date.now()}`,
-    name: "新建场景规则",
+    name: t(lang, "新建场景规则", "New App Rule"),
     enabled: true,
     priority,
     combine_mode: "Exclusive",
     matchers: {
       process_names: [],
+      exclude_process_names: [],
       path_globs: [],
       window_title_contains: [],
       scope: "Running",
@@ -179,6 +166,10 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
   const [editing, setEditing] = useState<PriorityRule | null>(null);
   const [procInputText, setProcInputText] = useState("");
   const [globInputText, setGlobInputText] = useState("");
+  const [excludeInputText, setExcludeInputText] = useState("");
+  const [titleInputText, setTitleInputText] = useState("");
+  const [showAdvancedMatchers, setShowAdvancedMatchers] = useState(false);
+  const [ruleErr, setRuleErr] = useState<string | null>(null);
   const [procModalOpen, setProcModalOpen] = useState(false);
   const [procPickerMode, setProcPickerMode] = useState<"create" | "attach">("create");
   const [procLoading, setProcLoading] = useState(false);
@@ -192,12 +183,18 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importJsonText, setImportJsonText] = useState("");
   const [importErr, setImportErr] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!confirmDeleteId) return;
+    const tmr = setTimeout(() => setConfirmDeleteId(null), 3000);
+    return () => clearTimeout(tmr);
+  }, [confirmDeleteId]);
 
   const [sim, setSim] = useState<SimulationInput>({
     process_names: ["Cyberpunk2077.exe"],
     exe_paths: ["D:\\Steam\\steamapps\\common\\Cyberpunk 2077\\Cyberpunk2077.exe"],
-    window_title: "Cyberpunk 2077",
+    window_title: "",
     is_fullscreen: true,
     on_ac: true,
     cpu_temp_c: 72,
@@ -212,29 +209,22 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
   const [simResult, setSimResult] = useState<RuleEvaluationResult | null>(null);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (procModalOpen) {
-          setProcModalOpen(false);
-        } else if (gameModalOpen) {
-          setGameModalOpen(false);
-        } else if (shareRule) {
-          setShareRule(null);
-        } else if (importModalOpen) {
-          setImportModalOpen(false);
-        } else {
-          setEditing(null);
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [procModalOpen, gameModalOpen, shareRule, importModalOpen]);
+    setSimResult(null);
+  }, [config.rules, config.ac_default, config.battery_default]);
 
   useEffect(() => {
     if (editing) {
-      setProcInputText(editing.matchers.process_names.join(", "));
-      setGlobInputText(editing.matchers.path_globs.join(", "));
+      const m = editing.matchers;
+      setProcInputText(m.process_names.join(", "));
+      setGlobInputText(m.path_globs.join(", "));
+      setExcludeInputText((m.exclude_process_names ?? []).join(", "));
+      setTitleInputText((m.window_title_contains ?? []).join(", "));
+      setShowAdvancedMatchers(
+        (m.exclude_process_names?.length ?? 0) > 0 ||
+          (m.window_title_contains?.length ?? 0) > 0 ||
+          m.min_temp_c != null ||
+          m.time_window != null,
+      );
     }
     // Sync only when switching to a different rule object/id.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -255,7 +245,12 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
   }, [status.evaluation]);
 
   const saveRules = async (rules: PriorityRule[]) => {
-    await onSaveConfig({ ...config, rules });
+    setRuleErr(null);
+    try {
+      await onSaveConfig({ ...config, rules });
+    } catch (e) {
+      setRuleErr(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const defaultGears = status.effective_gears?.length
@@ -363,7 +358,7 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
   const updateNightRule = async (patch: (r: PriorityRule) => PriorityRule) => {
     const base: PriorityRule = nightRule ?? {
       id: "preset-night-quiet",
-      name: "夜间静音上限约束",
+      name: t(lang, "夜间静音上限约束", "Night Quiet Cap"),
       enabled: false,
       priority: 900,
       combine_mode: "OverlayConstraint",
@@ -414,10 +409,52 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
 
   const handleSaveEditing = async () => {
     if (!editing) return;
-    const exists = config.rules.some((r) => r.id === editing.id);
+    const minRpm = status.device.capabilities?.min_rpm ?? 600;
+    const maxRpm = status.device.capabilities?.max_rpm ?? 4000;
+    const clampInt = (v: number, lo: number, hi: number, fb: number) =>
+      Math.round(Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : fb)));
+
+    const sanitized: PriorityRule = {
+      ...editing,
+      name: editing.name.trim() || t(lang, "新建场景规则", "New App Rule"),
+      priority: clampInt(Number(editing.priority), 1, 9999, 600),
+      enter_delay_secs: clampInt(Number(editing.enter_delay_secs), 0, 60, 0),
+      exit_hold_secs: clampInt(Number(editing.exit_hold_secs), 0, 300, 0),
+      matchers: {
+        ...editing.matchers,
+        process_names: procInputText
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        path_globs: globInputText
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        exclude_process_names: excludeInputText
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        window_title_contains: titleInputText
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        min_temp_c:
+          editing.matchers.min_temp_c != null && Number.isFinite(editing.matchers.min_temp_c)
+            ? Math.min(110, Math.max(20, editing.matchers.min_temp_c))
+            : null,
+      },
+      action: {
+        ...editing.action,
+        max_rpm_cap:
+          editing.action.max_rpm_cap != null && Number.isFinite(editing.action.max_rpm_cap)
+            ? clampInt(editing.action.max_rpm_cap, Math.max(300, minRpm), Math.min(8000, Math.max(4000, maxRpm)), 1600)
+            : null,
+      },
+    };
+    const exists = config.rules.some((r) => r.id === sanitized.id);
     const next = exists
-      ? config.rules.map((r) => (r.id === editing.id ? editing : r))
-      : [...config.rules, editing];
+      ? config.rules.map((r) => (r.id === sanitized.id ? sanitized : r))
+      : [...config.rules, sanitized];
     await saveRules(next);
     setEditing(null);
   };
@@ -492,8 +529,13 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
   };
 
   const runSimulation = async () => {
+    setRuleErr(null);
+    const clampInt = (v: number, lo: number, hi: number) =>
+      Math.round(Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo)));
     const payload: SimulationInput = {
       ...sim,
+      hour: clampInt(Number(sim.hour), 0, 23),
+      minute: clampInt(Number(sim.minute), 0, 59),
       process_names: simProcText
         .split(",")
         .map((s) => s.trim())
@@ -503,8 +545,12 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
         .map((s) => s.trim())
         .filter(Boolean),
     };
-    const res = await api.simulateRules(payload);
-    setSimResult(res);
+    try {
+      const res = await api.simulateRules(payload);
+      setSimResult(res);
+    } catch (e) {
+      setRuleErr(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const handleBrowseExeFiles = async () => {
@@ -597,12 +643,34 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
             <Upload className="w-3.5 h-3.5" />
             {t(lang, "导入规则", "Import Rule")}
           </button>
-          <button onClick={() => setEditing(makeEmptyRule(600))} className="sb-btn-primary">
+          <button onClick={() => setEditing(makeEmptyRule(600, lang))} className="sb-btn-primary">
             <Plus className="w-3.5 h-3.5" />
             {t(lang, "新建规则", "New Rule")}
           </button>
         </div>
       </div>
+
+      {ruleErr && (
+        <div
+          role="alert"
+          className="rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-[12px]"
+          style={{
+            backgroundColor: "var(--sb-danger-soft)",
+            border: "1px solid var(--sb-danger-border)",
+            color: "var(--sb-danger)",
+          }}
+        >
+          <span className="min-w-0 truncate">{ruleErr}</span>
+          <button
+            type="button"
+            onClick={() => setRuleErr(null)}
+            className="w-5 h-5 rounded inline-flex items-center justify-center shrink-0 hover:opacity-80 cursor-pointer"
+            aria-label={t(lang, "关闭错误提示", "Dismiss error")}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Bento Policy Header: Global Default + Night Quiet */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
@@ -1123,6 +1191,35 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                           {String(rule.matchers.time_window.end_minute).padStart(2, "0")}
                         </span>
                       )}
+                      {rule.matchers.min_temp_c != null && (
+                        <span className="sb-mono px-1.5 py-0.5 rounded sb-muted">
+                          ≥ {rule.matchers.min_temp_c}°C
+                        </span>
+                      )}
+                      {(rule.matchers.exclude_process_names?.length ?? 0) > 0 && (
+                        <span
+                          className="sb-mono px-1.5 py-0.5 rounded"
+                          style={{
+                            backgroundColor: "var(--sb-panel-2)",
+                            color: "var(--sb-muted)",
+                            border: "1px solid var(--sb-border)",
+                          }}
+                        >
+                          -{rule.matchers.exclude_process_names!.join(", ")}
+                        </span>
+                      )}
+                      {(rule.matchers.window_title_contains?.length ?? 0) > 0 && (
+                        <span
+                          className="px-1.5 py-0.5 rounded"
+                          style={{
+                            backgroundColor: "var(--sb-panel-2)",
+                            color: "var(--sb-muted)",
+                            border: "1px solid var(--sb-border)",
+                          }}
+                        >
+                          {t(lang, "标题", "Title")}: {rule.matchers.window_title_contains.join(", ")}
+                        </span>
+                      )}
                       <span className="sb-mono px-1.5 py-0.5 rounded sb-muted">
                         +{rule.enter_delay_secs}s / {rule.exit_hold_secs}s
                       </span>
@@ -1175,13 +1272,40 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDelete(rule.id)}
-                      className="w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer hover:bg-[var(--sb-danger-soft)] transition-colors"
-                      style={{ color: "var(--sb-danger)" }}
-                      title={t(lang, "删除", "Delete")}
+                      onClick={() => {
+                        if (confirmDeleteId !== rule.id) {
+                          setConfirmDeleteId(rule.id);
+                          return;
+                        }
+                        setConfirmDeleteId(null);
+                        void handleDelete(rule.id);
+                      }}
+                      className={`h-7 rounded-md inline-flex items-center justify-center cursor-pointer transition-colors ${
+                        confirmDeleteId === rule.id
+                          ? "px-2 text-[11px] font-semibold"
+                          : "w-7 hover:bg-[var(--sb-danger-soft)]"
+                      }`}
+                      style={{
+                        color: "var(--sb-danger)",
+                        backgroundColor:
+                          confirmDeleteId === rule.id ? "var(--sb-danger-soft)" : undefined,
+                        border:
+                          confirmDeleteId === rule.id
+                            ? "1px solid var(--sb-danger-border)"
+                            : undefined,
+                      }}
+                      title={
+                        confirmDeleteId === rule.id
+                          ? t(lang, "再次点击确认删除规则", "Click again to confirm deletion")
+                          : t(lang, "删除", "Delete")
+                      }
                       aria-label={t(lang, `删除规则 ${rule.name}`, `Delete rule ${rule.name}`)}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {confirmDeleteId === rule.id ? (
+                        t(lang, "确认?", "Sure?")
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -1311,7 +1435,7 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12px]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-[12px]">
                 <label className="space-y-1">
                   <span className="text-[11px] sb-text-2 block">
                     {t(lang, "模拟进程名", "Processes")}
@@ -1334,33 +1458,80 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                 </label>
                 <label className="space-y-1">
                   <span className="text-[11px] sb-text-2 block">
-                    {t(lang, "小时 (0–23)", "Hour (0–23)")}
+                    {t(lang, "模拟窗口标题 (可空)", "Window Title (optional)")}
+                  </span>
+                  <input
+                    value={sim.window_title}
+                    onChange={(e) => setSim({ ...sim, window_title: e.target.value })}
+                    placeholder={t(lang, "留空表示无窗口标题", "Empty for none")}
+                    className="sb-input"
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] sb-text-2 block">
+                      {t(lang, "小时 (0–23)", "Hour")}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={23}
+                      step={1}
+                      value={sim.hour}
+                      onChange={(e) => setSim({ ...sim, hour: Number(e.target.value) })}
+                      className="sb-input sb-mono"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] sb-text-2 block">
+                      {t(lang, "分钟 (0–59)", "Minute")}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={59}
+                      step={1}
+                      value={sim.minute}
+                      onChange={(e) => setSim({ ...sim, minute: Number(e.target.value) })}
+                      className="sb-input sb-mono"
+                    />
+                  </label>
+                </div>
+                <label className="space-y-1">
+                  <span className="text-[11px] sb-text-2 block">
+                    {t(lang, "CPU 温度 (°C)", "CPU Temp (°C)")}
                   </span>
                   <input
                     type="number"
-                    min={0}
-                    max={23}
-                    value={sim.hour}
-                    onChange={(e) => setSim({ ...sim, hour: Number(e.target.value) })}
+                    min={20}
+                    max={110}
+                    value={sim.cpu_temp_c ?? ""}
+                    onChange={(e) =>
+                      setSim({
+                        ...sim,
+                        cpu_temp_c: e.target.value === "" ? null : Number(e.target.value),
+                      })
+                    }
+                    placeholder="--"
                     className="sb-input sb-mono"
                   />
                 </label>
                 <label className="space-y-1">
                   <span className="text-[11px] sb-text-2 block">
-                    {t(lang, "模拟温度 (°C)", "Temp (°C)")}
+                    {t(lang, "GPU 温度 (°C)", "GPU Temp (°C)")}
                   </span>
                   <input
                     type="number"
                     min={20}
-                    max={105}
-                    value={sim.gpu_temp_c ?? 70}
+                    max={110}
+                    value={sim.gpu_temp_c ?? ""}
                     onChange={(e) =>
                       setSim({
                         ...sim,
-                        cpu_temp_c: Number(e.target.value),
-                        gpu_temp_c: Number(e.target.value),
+                        gpu_temp_c: e.target.value === "" ? null : Number(e.target.value),
                       })
                     }
+                    placeholder="--"
                     className="sb-input sb-mono"
                   />
                 </label>
@@ -1452,30 +1623,15 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
       </section>
 
       {/* Rule Editor Modal */}
-      {editing && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 sb-modal-backdrop"
-          onClick={() => setEditing(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={t(lang, "编辑优先级规则", "Edit Rule")}
-            className="w-full max-w-2xl max-h-[88vh] overflow-y-auto sb-modal-panel p-5 space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold">
-                {t(lang, "编辑优先级规则", "Edit Rule")}
-              </h3>
-              <button
-                onClick={() => setEditing(null)}
-                className="sb-btn-ghost !w-7 !h-7 !p-0"
-                aria-label="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <Modal
+        open={editing !== null}
+        onClose={() => setEditing(null)}
+        title={t(lang, "编辑优先级规则", "Edit Rule")}
+        maxWidthClass="max-w-2xl"
+        closeLabel={t(lang, "关闭", "Close")}
+      >
+        {editing && (
+          <div className="space-y-4">
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
               <label className="sm:col-span-2 space-y-1">
@@ -1666,6 +1822,170 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
               </div>
             </div>
 
+            {/* Advanced Matcher Conditions */}
+            <div className="sb-inset overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedMatchers((v) => !v)}
+                className="w-full px-3.5 py-2 flex items-center justify-between text-[11.5px] font-medium sb-text-2 hover:text-[var(--sb-text)] cursor-pointer"
+              >
+                <span>
+                  {t(
+                    lang,
+                    "高级触发条件（排除进程 / 窗口标题 / 温度阈值 / 时间段）",
+                    "Advanced Conditions (Exclude / Title / Min Temp / Time Window)",
+                  )}
+                </span>
+                {showAdvancedMatchers ? (
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                )}
+              </button>
+              {showAdvancedMatchers && (
+                <div
+                  className="px-3.5 pb-3.5 pt-2 space-y-3 text-[12px]"
+                  style={{ borderTop: "1px solid var(--sb-border)" }}
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="space-y-1">
+                      <span className="text-[11px] sb-text-2 block">
+                        {t(lang, "排除进程 (逗号分隔)", "Exclude Processes")}
+                      </span>
+                      <input
+                        value={excludeInputText}
+                        onChange={(e) => setExcludeInputText(e.target.value)}
+                        placeholder="chrome.exe, vlc.exe"
+                        className="sb-input sb-mono"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] sb-text-2 block">
+                        {t(lang, "窗口标题包含 (逗号分隔)", "Window Title Contains")}
+                      </span>
+                      <input
+                        value={titleInputText}
+                        onChange={(e) => setTitleInputText(e.target.value)}
+                        placeholder={t(lang, "如 Blender, Unreal", "e.g. Blender, Unreal")}
+                        className="sb-input"
+                      />
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <label className="space-y-1">
+                      <span className="text-[11px] sb-text-2 block">
+                        {t(lang, "最低触发温度 (°C，留空不限)", "Min Temp (°C, empty = any)")}
+                      </span>
+                      <input
+                        type="number"
+                        min={20}
+                        max={110}
+                        value={editing.matchers.min_temp_c ?? ""}
+                        onChange={(e) =>
+                          setEditing({
+                            ...editing,
+                            matchers: {
+                              ...editing.matchers,
+                              min_temp_c:
+                                e.target.value === "" ? null : Number(e.target.value),
+                            },
+                          })
+                        }
+                        placeholder="--"
+                        className="sb-input sb-mono"
+                      />
+                    </label>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] sb-text-2">
+                          {t(lang, "限定时间段 (支持跨午夜)", "Time Window")}
+                        </span>
+                        <Switch
+                          checked={editing.matchers.time_window != null}
+                          onChange={(checked) =>
+                            setEditing({
+                              ...editing,
+                              matchers: {
+                                ...editing.matchers,
+                                time_window: checked
+                                  ? {
+                                      start_hour: 23,
+                                      start_minute: 0,
+                                      end_hour: 7,
+                                      end_minute: 0,
+                                    }
+                                  : null,
+                              },
+                            })
+                          }
+                          label={t(lang, "启用时间段限定", "Enable time window")}
+                        />
+                      </div>
+                      {editing.matchers.time_window && (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="time"
+                            value={fmtHHMM(
+                              editing.matchers.time_window.start_hour,
+                              editing.matchers.time_window.start_minute,
+                            )}
+                            onChange={(e) => {
+                              const tw = editing.matchers.time_window!;
+                              const [sh, sm] = parseHHMM(
+                                e.target.value,
+                                tw.start_hour,
+                                tw.start_minute,
+                              );
+                              setEditing({
+                                ...editing,
+                                matchers: {
+                                  ...editing.matchers,
+                                  time_window: {
+                                    ...tw,
+                                    start_hour: sh,
+                                    start_minute: sm,
+                                  },
+                                },
+                              });
+                            }}
+                            className="sb-input sb-mono !h-8"
+                          />
+                          <span className="sb-muted text-[11px]">–</span>
+                          <input
+                            type="time"
+                            value={fmtHHMM(
+                              editing.matchers.time_window.end_hour,
+                              editing.matchers.time_window.end_minute,
+                            )}
+                            onChange={(e) => {
+                              const tw = editing.matchers.time_window!;
+                              const [eh, em] = parseHHMM(
+                                e.target.value,
+                                tw.end_hour,
+                                tw.end_minute,
+                              );
+                              setEditing({
+                                ...editing,
+                                matchers: {
+                                  ...editing.matchers,
+                                  time_window: {
+                                    ...tw,
+                                    end_hour: eh,
+                                    end_minute: em,
+                                  },
+                                },
+                              });
+                            }}
+                            className="sb-input sb-mono !h-8"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
               <div className="sm:col-span-2 space-y-1">
                 <span className="text-[11px] sb-text-2 block">
@@ -1851,109 +2171,27 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                    {RGB_MODES.map((m) => {
-                      const active = eff.mode === m.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => updateEff({ mode: m.id })}
-                          className="h-7 px-2 rounded text-[11.5px] font-medium transition-colors cursor-pointer"
-                          style={
-                            active
-                              ? {
-                                  backgroundColor: "var(--sb-accent-soft)",
-                                  color: "var(--sb-text)",
-                                  border: "1px solid var(--sb-accent-border)",
-                                }
-                              : {
-                                  backgroundColor: "var(--sb-panel)",
-                                  color: "var(--sb-text-2)",
-                                  border: "1px solid var(--sb-border)",
-                                }
-                          }
-                        >
-                          {lang === "en-US" ? m.en : m.zh}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {RGB_COLOR_PRESETS.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        onClick={() => {
-                          const [r, g, b] = hexToRgb(c);
-                          updateEff({ r, g, b });
-                        }}
-                        className="w-6 h-6 rounded cursor-pointer"
-                        style={{
-                          backgroundColor: c,
-                          border:
-                            effHex === c.toUpperCase()
-                              ? "2px solid var(--sb-text)"
-                              : "1px solid var(--sb-border)",
-                        }}
-                        aria-label={`Rule RGB ${c}`}
-                      />
-                    ))}
-                    <label
-                      className="inline-flex items-center gap-1.5 h-6 px-2 rounded cursor-pointer text-[11px] sb-text-2"
-                      style={{
-                        backgroundColor: "var(--sb-panel)",
-                        border: "1px solid var(--sb-border)",
-                      }}
-                    >
-                      <span
-                        className="w-3 h-3 rounded-sm"
-                        style={{ backgroundColor: effHex }}
-                      />
-                      <span className="sb-mono">{effHex}</span>
-                      <input
-                        type="color"
-                        value={effHex}
-                        onChange={(e) => {
-                          const [r, g, b] = hexToRgb(e.target.value);
-                          updateEff({ r, g, b });
-                        }}
-                        className="sr-only"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-4 text-[11px]">
-                    <div className="space-y-1">
-                      <div className="flex justify-between">
-                        <span className="sb-text-2">{t(lang, "亮度", "Brightness")}</span>
-                        <span className="sb-mono">{eff.brightness}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={eff.brightness}
-                        onChange={(e) => updateEff({ brightness: Number(e.target.value) })}
-                        className="w-full"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex justify-between">
-                        <span className="sb-text-2">{t(lang, "速度", "Speed")}</span>
-                        <span className="sb-mono">{eff.speed}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={1}
-                        max={100}
-                        value={eff.speed}
-                        onChange={(e) => updateEff({ speed: Number(e.target.value) })}
-                        className="w-full"
-                      />
-                    </div>
-                  </div>
+                  <RgbEffectPicker
+                    compact
+                    lang={lang}
+                    mode={eff.mode}
+                    hex={effHex}
+                    brightness={eff.brightness}
+                    speed={eff.speed}
+                    onChange={(patch) => {
+                      const nextPatch: Partial<RgbEffectConfig> = {};
+                      if (patch.mode !== undefined) nextPatch.mode = patch.mode;
+                      if (patch.brightness !== undefined) nextPatch.brightness = patch.brightness;
+                      if (patch.speed !== undefined) nextPatch.speed = patch.speed;
+                      if (patch.hex !== undefined) {
+                        const [r, g, b] = hexToRgb(patch.hex);
+                        nextPatch.r = r;
+                        nextPatch.g = g;
+                        nextPatch.b = b;
+                      }
+                      updateEff(nextPatch);
+                    }}
+                  />
                 </div>
               );
             })()}
@@ -1966,8 +2204,8 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                 </span>
                 <input
                   type="range"
-                  min={800}
-                  max={4000}
+                  min={status.device.capabilities?.min_rpm ?? 800}
+                  max={status.device.capabilities?.max_rpm ?? 4000}
                   step={50}
                   value={editing.action.cooling.value}
                   onChange={(e) =>
@@ -2029,48 +2267,35 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* Running Process Picker Modal */}
-      {procModalOpen && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 sb-modal-backdrop"
-          onClick={() => setProcModalOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={t(lang, "选择运行进程", "Pick Running Process")}
-            className="w-full max-w-xl max-h-[80vh] flex flex-col sb-modal-panel p-5 space-y-3"
-            onClick={(e) => e.stopPropagation()}
+      <Modal
+        open={procModalOpen}
+        onClose={() => setProcModalOpen(false)}
+        zIndexClass="z-[60]"
+        maxWidthClass="max-w-xl"
+        closeLabel={t(lang, "关闭", "Close")}
+        title={
+          procPickerMode === "attach"
+            ? t(lang, "勾选要匹配的运行进程", "Select Processes to Match")
+            : t(lang, "选择正在运行的程序", "Pick Running Process")
+        }
+        headerActions={
+          <button
+            type="button"
+            onClick={refreshProcessList}
+            disabled={procLoading}
+            className="sb-btn-ghost !h-7 !px-2 text-[11px]"
+            title={t(lang, "刷新进程列表", "Refresh process list")}
           >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-[15px] font-semibold">
-                {procPickerMode === "attach"
-                  ? t(lang, "勾选要匹配的运行进程", "Select Processes to Match")
-                  : t(lang, "选择正在运行的程序", "Pick Running Process")}
-              </h3>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={refreshProcessList}
-                  disabled={procLoading}
-                  className="sb-btn-ghost !h-7 !px-2 text-[11px]"
-                  title={t(lang, "刷新进程列表", "Refresh process list")}
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${procLoading ? "animate-spin" : ""}`} />
-                  {t(lang, "刷新", "Refresh")}
-                </button>
-                <button
-                  onClick={() => setProcModalOpen(false)}
-                  className="sb-btn-ghost !w-7 !h-7 !p-0"
-                  aria-label="Close"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+            <RefreshCw className={`w-3.5 h-3.5 ${procLoading ? "animate-spin" : ""}`} />
+            {t(lang, "刷新", "Refresh")}
+          </button>
+        }
+      >
+        <div className="space-y-3 flex flex-col max-h-[68vh]">
             <input
               value={procQuery}
               onChange={(e) => setProcQuery(e.target.value)}
@@ -2192,35 +2417,22 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
               </div>
             )}
           </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Auto-detected Game Libraries Modal */}
-      {gameModalOpen && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 sb-modal-backdrop"
-          onClick={() => setGameModalOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={t(lang, "检测到的游戏库目录", "Detected Game Libraries")}
-            className="w-full max-w-lg sb-modal-panel p-5 space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold">
-                {gamePickerMode === "attach"
-                  ? t(lang, "选择要加入的游戏库目录", "Select Game Libraries")
-                  : t(lang, "检测到的游戏库目录", "Detected Game Libraries")}
-              </h3>
-              <button
-                onClick={() => setGameModalOpen(false)}
-                className="sb-btn-ghost !w-7 !h-7 !p-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <Modal
+        open={gameModalOpen}
+        onClose={() => setGameModalOpen(false)}
+        zIndexClass="z-[60]"
+        maxWidthClass="max-w-lg"
+        closeLabel={t(lang, "关闭", "Close")}
+        title={
+          gamePickerMode === "attach"
+            ? t(lang, "选择要加入的游戏库目录", "Select Game Libraries")
+            : t(lang, "检测到的游戏库目录", "Detected Game Libraries")
+        }
+      >
+        <div className="space-y-3">
             {gameDirs.length === 0 ? (
               <div className="text-[12px] sb-muted py-6 text-center">
                 {t(lang, "未检测到常见游戏目录", "No common game directories detected")}
@@ -2242,8 +2454,17 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
                         if (gamePickerMode === "attach" && editing) {
                           toggleGlobInEditing(dir);
                         } else {
-                          const rule = makeEmptyRule(500);
-                          rule.name = `${dir.split("\\")[1] || "Games"} 批量提速`;
+                          const rule = makeEmptyRule(500, lang);
+                          const segs = dir
+                            .replace(/\\\*+$/, "")
+                            .split("\\")
+                            .filter(Boolean);
+                          const folderLabel = segs[segs.length - 1] || "Games";
+                          rule.name = t(
+                            lang,
+                            `${folderLabel} 批量提速`,
+                            `${folderLabel} Boost`,
+                          );
                           rule.matchers.path_globs = [dir];
                           setGameModalOpen(false);
                           setEditing(rule);
@@ -2299,175 +2520,89 @@ export const RulesView: React.FC<Props> = ({ config, status, onSaveConfig }) => 
               </div>
             )}
           </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Share Single Rule Modal */}
-      {shareRule && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 sb-modal-backdrop"
-          onClick={() => setShareRule(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={t(lang, "分享规则", "Share Rule")}
-            className="w-full max-w-lg sb-modal-panel p-5 space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold">
-                {t(lang, "分享规则：", "Share Rule: ")}
-                {shareRule.name}
-              </h3>
-              <button
-                onClick={() => setShareRule(null)}
-                className="sb-btn-ghost !w-7 !h-7 !p-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <textarea
-              readOnly
-              rows={12}
-              value={JSON.stringify(shareRule, null, 2)}
-              className="sb-input !h-auto py-2 sb-mono !text-[11px]"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                className="sb-btn-secondary"
-                onClick={() => {
-                  const text = JSON.stringify(shareRule, null, 2);
-                  const blob = new Blob([text], { type: "application/json" });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = `rule-${shareRule.id}.json`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                }}
-              >
-                <Download className="w-3.5 h-3.5" />
-                {t(lang, "下载 JSON", "Download")}
-              </button>
-              <button
-                className="sb-btn-primary"
-                onClick={() => {
-                  navigator.clipboard
-                    ?.writeText(JSON.stringify(shareRule, null, 2))
-                    .catch(() => {});
-                  setCopiedId(shareRule.id);
-                  setTimeout(() => setCopiedId(null), 1500);
-                }}
-              >
-                <Copy className="w-3.5 h-3.5" />
-                {copiedId === shareRule.id
-                  ? t(lang, "已复制", "Copied")
-                  : t(lang, "复制 JSON", "Copy")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <JsonShareModal
+        open={shareRule !== null}
+        mode="export"
+        lang={lang}
+        title={`${t(lang, "分享规则：", "Share Rule: ")}${shareRule?.name ?? ""}`}
+        value={shareRule ? JSON.stringify(shareRule, null, 2) : ""}
+        downloadFilename={`rule-${shareRule?.id ?? "export"}.json`}
+        onClose={() => setShareRule(null)}
+      />
 
       {/* Import Single Rule Modal */}
-      {importModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 sb-modal-backdrop"
-          onClick={() => setImportModalOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={t(lang, "导入场景规则 (JSON)", "Import Rule (JSON)")}
-            className="w-full max-w-lg sb-modal-panel p-5 space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold">
-                {t(lang, "导入场景规则 (JSON)", "Import Rule (JSON)")}
-              </h3>
-              <button
-                onClick={() => setImportModalOpen(false)}
-                className="sb-btn-ghost !w-7 !h-7 !p-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex justify-between items-center text-[11.5px] sb-muted">
-              <span>{t(lang, "粘贴单条规则 JSON 或从文件读取", "Paste a rule JSON or load from file")}</span>
-              <label className="sb-btn-secondary !h-7 text-[11px] cursor-pointer">
-                <Upload className="w-3 h-3" />
-                {t(lang, "选择文件", "Load File")}
-                <input
-                  type="file"
-                  accept=".json"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    setImportJsonText(await f.text());
-                    setImportErr(null);
-                  }}
-                />
-              </label>
-            </div>
-            <textarea
-              rows={10}
-              value={importJsonText}
-              onChange={(e) => setImportJsonText(e.target.value)}
-              placeholder='{"name":"My Game","priority":600,"combine_mode":"Exclusive","matchers":{...},"action":{...}}'
-              className="sb-input !h-auto py-2 sb-mono !text-[11px]"
-            />
-            {importErr && (
-              <p className="text-[11.5px]" style={{ color: "var(--sb-danger)" }}>
-                {importErr}
-              </p>
-            )}
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setImportModalOpen(false)}
-                className="sb-btn-secondary"
-              >
-                {t(lang, "取消", "Cancel")}
-              </button>
-              <button
-                className="sb-btn-primary"
-                onClick={async () => {
-                  try {
-                    const parsed = JSON.parse(importJsonText) as Partial<PriorityRule>;
-                    if (!parsed.name || !parsed.matchers || !parsed.action) {
-                      throw new Error(
-                        t(
-                          lang,
-                          "规则 JSON 必须包含 name、matchers 和 action 字段",
-                          "Rule JSON must contain name, matchers, and action",
-                        ),
-                      );
-                    }
-                    const rawId = parsed.id?.trim() || `rule-${Date.now()}`;
-                    const uniqueId = config.rules.some((r) => r.id === rawId)
-                      ? `rule-${Date.now()}`
-                      : rawId;
-                    const imported: PriorityRule = {
-                      ...makeEmptyRule(parsed.priority ?? 600),
-                      ...parsed,
-                      id: uniqueId,
-                      enabled: parsed.enabled ?? true,
-                    };
-                    await saveRules([...config.rules, imported]);
-                    setImportModalOpen(false);
-                  } catch (e) {
-                    setImportErr(e instanceof Error ? e.message : String(e));
-                  }
-                }}
-              >
-                {t(lang, "导入并添加", "Import & Add")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <JsonShareModal
+        open={importModalOpen}
+        mode="import"
+        lang={lang}
+        title={t(lang, "导入场景规则 (JSON)", "Import Rule (JSON)")}
+        description={t(lang, "粘贴单条规则 JSON 或从文件读取", "Paste a rule JSON or load from file")}
+        value={importJsonText}
+        onChangeValue={(v) => {
+          setImportJsonText(v);
+          setImportErr(null);
+        }}
+        placeholder='{"name":"My Game","priority":600,"combine_mode":"Exclusive","matchers":{...},"action":{...}}'
+        error={importErr}
+        importButtonLabel={t(lang, "导入并添加", "Import & Add")}
+        onClose={() => setImportModalOpen(false)}
+        onImport={async () => {
+          try {
+            const parsed = JSON.parse(importJsonText) as Partial<PriorityRule>;
+            if (!parsed || typeof parsed !== "object" || !parsed.name || !parsed.matchers || !parsed.action) {
+              throw new Error(
+                t(
+                  lang,
+                  "规则 JSON 必须包含 name、matchers 和 action 字段",
+                  "Rule JSON must contain name, matchers, and action",
+                ),
+              );
+            }
+            const base = makeEmptyRule(parsed.priority ?? 600, lang);
+            const rawId = parsed.id?.trim() || base.id;
+            const uniqueId = config.rules.some((r) => r.id === rawId)
+              ? `rule-${Date.now()}`
+              : rawId;
+            const pm = parsed.matchers;
+            const imported: PriorityRule = {
+              ...base,
+              ...parsed,
+              id: uniqueId,
+              enabled: parsed.enabled ?? true,
+              priority: Math.round(Math.max(1, Number(parsed.priority ?? 600) || 600)),
+              enter_delay_secs: Math.round(Math.max(0, Number(parsed.enter_delay_secs ?? 0) || 0)),
+              exit_hold_secs: Math.round(Math.max(0, Number(parsed.exit_hold_secs ?? 0) || 0)),
+              matchers: {
+                ...base.matchers,
+                ...pm,
+                process_names: Array.isArray(pm.process_names) ? pm.process_names : [],
+                exclude_process_names: Array.isArray(pm.exclude_process_names)
+                  ? pm.exclude_process_names
+                  : [],
+                path_globs: Array.isArray(pm.path_globs) ? pm.path_globs : [],
+                window_title_contains: Array.isArray(pm.window_title_contains)
+                  ? pm.window_title_contains
+                  : [],
+                scope: pm.scope ?? "Running",
+                power: pm.power ?? "Any",
+                time_window: pm.time_window ?? null,
+                min_temp_c: pm.min_temp_c ?? null,
+              },
+              action: {
+                ...base.action,
+                ...parsed.action,
+              },
+            };
+            await saveRules([...config.rules, imported]);
+            setImportModalOpen(false);
+          } catch (e) {
+            setImportErr(e instanceof Error ? e.message : String(e));
+          }
+        }}
+      />
     </div>
   );
 };

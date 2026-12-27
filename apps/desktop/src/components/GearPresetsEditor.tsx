@@ -232,7 +232,7 @@ export const GearPresetsEditor: React.FC<Props> = ({
               >
                 G{g.gear}
               </span>
-              <span className="font-medium w-10 shrink-0 truncate">
+              <span className="font-medium w-14 shrink-0 truncate">
                 {t(lang, g.label_zh, g.label_en)}
               </span>
               <input

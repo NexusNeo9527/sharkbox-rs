@@ -67,6 +67,7 @@ Grab the latest build from [**GitHub Releases**](https://github.com/NexusNeo9527
 | Size | **~731 MB** (Qt5 WebEngine + logs + helpers) | **~16 MB** single executable |
 | Architecture | 32-bit UI + 64-bit BLE proxy + .NET helpers | Native 64-bit app |
 | Background Services | 3 Windows services | **0 extra services** (single-instance tray app) |
+| Idle Tray Memory | Typically 150+ MB | **~20 MB** (destroys WebView2 when closed to tray or launched minimized, leaving pure Rust backend) |
 | Temperature Telemetry | Periodic `powershell.exe` polling | Native `NVML` / `Lenovo WMI` / `HWiNFO64` / `ACPI` |
 | Cooler Compatibility | Black Shark only | Multi-brand cooler discovery |
 | Gear RPMs | Fixed | Live firmware sync + per-brand presets + user customization |
@@ -91,8 +92,8 @@ Grab the latest build from [**GitHub Releases**](https://github.com/NexusNeo9527
 
 ### Smart Cooling & App Rules
 - **Global Default Policy (AC / Battery)**: Directly lock everyday fallback to fixed Gear 2 (or any gear, curve, custom RPM, or Fan Off) right at the top of **App Rules**.
-- **Draggable Fan Curves**: Drag control nodes with a live operating-point dot on the curve, supporting `CPU`, `GPU`, max, or weighted blend sensors, hysteresis, and asymmetric ramp-rate limiting.
-- **Process-Aware Auto Rules**: Browse `.exe` files, pick any folder, select running apps, or import game library folders right inside the rule editor (background utilities like Wallpaper Engine are automatically skipped), with `Running`, `Foreground`, and `Fullscreen` scopes, delays, cooldown hold, and per-rule RGB triggers.
+- **Draggable Fan Curves**: Drag control nodes with a live operating-point dot on the curve (with presets, keyboard fine-tuning, and JSON import/export sharing), supporting `CPU`, `GPU`, max, or weighted blend sensors, hysteresis, and asymmetric ramp-rate limiting.
+- **Process-Aware Auto Rules**: Browse `.exe` files, pick any folder, select running apps, or import game library folders right inside the rule editor (background utilities like Wallpaper Engine are automatically skipped), with rule search/filtering, JSON import/export sharing, `Running`, `Foreground`, and `Fullscreen` scopes, delays, cooldown hold, and per-rule RGB triggers.
 - **Night Quiet Schedule Card**: One-click midnight-crossing RPM cap and optional auto RGB-off right inside **App Rules**.
 - **Thermal History & Session Reports**: 30-minute rolling CPU/GPU/RPM chart with auto/manual game session recording and side-by-side comparison (ΔCPU / ΔGPU / ΔRPM).
 
@@ -104,10 +105,10 @@ Grab the latest build from [**GitHub Releases**](https://github.com/NexusNeo9527
 - **Precision Hardware Instrument UI**: Dark carbon & anodized-silver Light themes, one-click sidebar theme & language toggles, grouped top-bar telemetry capsule, keyboard-navigable menus, and `prefers-reduced-motion` support.
 - **Desktop Mini Widget**: Always-on-top compact HUD with live temps, RPM, quick gear buttons, and mouse-wheel cycling.
 - **Switch Toast & Optional Chime**: Subtle notification and optional ascending/descending sound when active rules or gears change.
-- **Centered startup & single-instance guard**: Always opens centered on screen and reuses the existing window instead of spawning duplicates.
+- **On-demand windows & single-instance guard**: Centers on first open; closing to tray or dismissing the mini widget destroys WebView2 (so `msedgewebview2.exe` exits completely while the pure Rust tray host stays running), and clicking the tray or relaunching recreates and restores the last window geometry.
 - **Global hotkeys**: `Ctrl+Alt+0` (Auto) and `Ctrl+Alt+1~4` (Gears 1–4), toggleable in Settings.
 - **Sleep / resume support**: Optional fan-off on suspend and instant reconnect on wake.
-- **Silent startup & one-click elevation**: Optional minimized logon startup and one-click **Restart as Administrator** for native CPU temperature reading.
+- **Zero-window silent startup & live tray**: Silent logon startup creates zero WebView2 windows (~20 MB idle), and the tray menu dynamically syncs language, gear RPMs, and active-mode `●` indicator; includes one-click **Restart as Administrator** for native CPU temperature reading.
 
 ---
 

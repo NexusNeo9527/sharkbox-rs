@@ -966,7 +966,9 @@ fn main() {
     let initial_cfg = AppConfig::load_or_default(&cfg_path);
 
     let Some(instance_guard) = acquire_single_instance(is_handoff) else {
-        notify_existing_instance(initial_cfg.general.api_port);
+        if !start_minimized {
+            notify_existing_instance(initial_cfg.general.api_port);
+        }
         return;
     };
 
@@ -1016,6 +1018,19 @@ fn main() {
                 let gen_cfg = engine_api.get_config().await.general;
                 let port = gen_cfg.api_port;
                 let initial_hotkeys = gen_cfg.global_hotkeys_enabled;
+                if gen_cfg.launch_on_startup
+                    && (!gen_cfg.launch_as_admin || bs_engine::is_process_elevated())
+                {
+                    let as_admin = gen_cfg.launch_as_admin;
+                    let start_min = gen_cfg.start_minimized;
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(e) =
+                            bs_engine::set_launch_on_startup(true, as_admin, start_min)
+                        {
+                            warn!("failed to sync startup registration: {e}");
+                        }
+                    });
+                }
                 let _bg = engine_bg.spawn_background();
                 spawn_win32_event_window(
                     engine_events,

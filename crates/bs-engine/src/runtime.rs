@@ -24,7 +24,13 @@ use tokio::sync::{mpsc, Mutex, Notify, RwLock};
 use tracing::{debug, info, warn};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
-use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Globalization::{
+    MultiByteToWideChar, CP_ACP, CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS,
+};
+use windows::Win32::Security::{
+    GetSidIdentifierAuthority, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
+    TokenElevation, TokenUser, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
     KEY_SET_VALUE, REG_SZ,
@@ -153,6 +159,208 @@ fn run_schtasks(args: &[&str]) -> Result<std::process::Output, String> {
         .map_err(|e| format!("无法执行 schtasks.exe: {e}"))
 }
 
+fn decode_with_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
+    unsafe {
+        let len = MultiByteToWideChar(codepage, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, None);
+        if len <= 0 {
+            return None;
+        }
+        let mut wide = vec![0u16; len as usize];
+        let written = MultiByteToWideChar(
+            codepage,
+            MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0),
+            bytes,
+            Some(&mut wide),
+        );
+        if written <= 0 {
+            return None;
+        }
+        wide.truncate(written as usize);
+        Some(String::from_utf16_lossy(&wide))
+    }
+}
+
+fn decode_windows_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.trim().to_string();
+    }
+    if let Some(s) = decode_with_codepage(bytes, CP_OEMCP) {
+        return s.trim().to_string();
+    }
+    if let Some(s) = decode_with_codepage(bytes, CP_ACP) {
+        return s.trim().to_string();
+    }
+    String::from_utf8_lossy(bytes).trim().to_string()
+}
+
+fn current_user_sid() -> Result<String, String> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+            .map_err(|e| format!("获取当前进程令牌失败: {e}"))?;
+
+        let res = (|| -> Result<String, String> {
+            let mut ret_len: u32 = 0;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut ret_len);
+            if ret_len == 0 {
+                return Err("获取当前用户 SID 长度失败".into());
+            }
+            let word_size = std::mem::size_of::<usize>();
+            let mut buf = vec![0usize; (ret_len as usize).div_ceil(word_size)];
+            GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+                (buf.len() * word_size) as u32,
+                &mut ret_len,
+            )
+            .map_err(|e| format!("读取当前用户 SID 失败: {e}"))?;
+
+            let tu = &*(buf.as_ptr() as *const TOKEN_USER);
+            let sid = tu.User.Sid;
+            if sid.0.is_null() {
+                return Err("当前用户 SID 为空".into());
+            }
+            let ia = GetSidIdentifierAuthority(sid);
+            let count = GetSidSubAuthorityCount(sid);
+            if ia.is_null() || count.is_null() {
+                return Err("解析当前用户 SID 结构失败".into());
+            }
+            let val = (*ia).Value;
+            let auth: u64 = ((val[0] as u64) << 40)
+                | ((val[1] as u64) << 32)
+                | ((val[2] as u64) << 24)
+                | ((val[3] as u64) << 16)
+                | ((val[4] as u64) << 8)
+                | (val[5] as u64);
+            let mut s = if val[0] == 0 && val[1] == 0 {
+                format!("S-1-{auth}")
+            } else {
+                format!("S-1-0x{auth:x}")
+            };
+            let sub_count = *count as u32;
+            for i in 0..sub_count {
+                let sub = GetSidSubAuthority(sid, i);
+                if !sub.is_null() {
+                    s.push('-');
+                    s.push_str(&(*sub).to_string());
+                }
+            }
+            Ok(s)
+        })();
+
+        let _ = CloseHandle(token);
+        res
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn build_startup_task_xml(exe_path: &str, start_minimized: bool, user_sid: &str) -> String {
+    let escaped_exe = xml_escape(exe_path);
+    let escaped_sid = xml_escape(user_sid);
+    let args_xml = if start_minimized {
+        "\r\n      <Arguments>--minimized</Arguments>"
+    } else {
+        ""
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>SharkBox RS elevated logon startup</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{escaped_sid}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{escaped_sid}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escaped_exe}</Command>{args_xml}
+    </Exec>
+  </Actions>
+</Task>"#
+    )
+}
+
+fn encode_utf16le_bom(s: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(2 + s.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in s.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+fn extract_schtasks_error(out: &std::process::Output) -> String {
+    let stderr = decode_windows_output(&out.stderr);
+    if !stderr.is_empty() {
+        return stderr;
+    }
+    decode_windows_output(&out.stdout)
+}
+
+fn delete_startup_task_if_exists() -> Result<(), String> {
+    let query = run_schtasks(&["/Query", "/TN", STARTUP_TASK_NAME])?;
+    if !query.status.success() {
+        return Ok(());
+    }
+    let del = run_schtasks(&["/Delete", "/TN", STARTUP_TASK_NAME, "/F"])?;
+    if !del.status.success() {
+        let msg = extract_schtasks_error(&del);
+        return Err(if msg.is_empty() {
+            "删除管理员开机计划任务失败（请先以管理员身份运行）".into()
+        } else {
+            format!("删除管理员开机计划任务失败（请先以管理员身份运行）: {msg}")
+        });
+    }
+    Ok(())
+}
+
 fn format_startup_command(exe_path: &str, start_minimized: bool) -> String {
     if start_minimized {
         format!("\"{exe_path}\" --minimized")
@@ -168,38 +376,47 @@ pub fn set_launch_on_startup(
 ) -> Result<(), String> {
     if !enabled {
         delete_run_registry_entry();
-        let _ = run_schtasks(&["/Delete", "/TN", STARTUP_TASK_NAME, "/F"]);
+        delete_startup_task_if_exists()?;
         return Ok(());
     }
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe_str = format_startup_command(&exe.to_string_lossy(), start_minimized);
+    let exe_lossy = exe.to_string_lossy();
 
     if as_admin {
-        let out = run_schtasks(&[
+        let user_sid = current_user_sid()?;
+        let xml = build_startup_task_xml(&exe_lossy, start_minimized, &user_sid);
+        let xml_path = std::env::temp_dir().join(format!(
+            "sharkbox-task-{}-{}.xml",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::write(&xml_path, encode_utf16le_bom(&xml))
+            .map_err(|e| format!("写入临时计划任务 XML 失败: {e}"))?;
+        let xml_path_str = xml_path.to_string_lossy().into_owned();
+        let out_res = run_schtasks(&[
             "/Create",
             "/TN",
             STARTUP_TASK_NAME,
-            "/TR",
-            &exe_str,
-            "/SC",
-            "ONLOGON",
-            "/RL",
-            "HIGHEST",
+            "/XML",
+            &xml_path_str,
             "/F",
-        ])?;
+        ]);
+        let _ = std::fs::remove_file(&xml_path);
+        let out = out_res?;
         if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if stderr.is_empty() {
+            let msg = extract_schtasks_error(&out);
+            return Err(if msg.is_empty() {
                 "创建管理员开机计划任务失败（请先以管理员身份运行）".into()
             } else {
-                format!("创建管理员开机计划任务失败: {stderr}")
+                format!("创建管理员开机计划任务失败: {msg}")
             });
         }
         delete_run_registry_entry();
         Ok(())
     } else {
-        let _ = run_schtasks(&["/Delete", "/TN", STARTUP_TASK_NAME, "/F"]);
+        delete_startup_task_if_exists()?;
+        let exe_str = format_startup_command(&exe_lossy, start_minimized);
         write_run_registry_entry(&exe_str)
     }
 }
@@ -1803,6 +2020,39 @@ mod tests {
         assert!(diag.get("device").is_some());
         assert!(diag.get("general_settings").is_some());
         assert!(diag.get("is_elevated").is_some());
+    }
+
+    #[test]
+    fn startup_task_xml_and_helpers() {
+        let sid = current_user_sid().expect("current_user_sid must succeed");
+        assert!(sid.starts_with("S-1-"), "unexpected SID: {sid}");
+
+        let path = r"D:\项目管理\Shark & Box <Test>\sharkbox-desktop.exe";
+        let xml_normal = build_startup_task_xml(path, false, &sid);
+        assert!(xml_normal.contains(r"<Command>D:\项目管理\Shark &amp; Box &lt;Test&gt;\sharkbox-desktop.exe</Command>"));
+        assert!(!xml_normal.contains("<Arguments>"));
+        assert!(xml_normal.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml_normal.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml_normal.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml_normal.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml_normal.contains("<LogonType>InteractiveToken</LogonType>"));
+
+        let xml_min = build_startup_task_xml(path, true, &sid);
+        assert!(xml_min.contains("<Arguments>--minimized</Arguments>"));
+
+        let encoded = encode_utf16le_bom(&xml_min);
+        assert_eq!(&encoded[..2], &[0xFF, 0xFE]);
+        let units: Vec<u16> = encoded[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(String::from_utf16(&units).unwrap(), xml_min);
+
+        assert_eq!(decode_windows_output(b"  hello utf8 \r\n"), "hello utf8");
+        assert_eq!(decode_windows_output(b""), "");
+        let non_utf8: &[u8] = &[0xB4, 0xED, 0xCE, 0xF3]; // GBK "错误"
+        let decoded = decode_windows_output(non_utf8);
+        assert!(!decoded.is_empty());
     }
 
     #[test]

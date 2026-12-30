@@ -64,6 +64,8 @@ export const SystemSettingsView: React.FC<Props> = ({
   const [draft, setDraft] = useState<AppConfig>(config);
   const [saved, setSaved] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
+  const [savingGeneral, setSavingGeneral] = useState(false);
+  const savedTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [elevating, setElevating] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
   const [diagBusy, setDiagBusy] = useState(false);
@@ -188,12 +190,44 @@ export const SystemSettingsView: React.FC<Props> = ({
     }
   }, [config]);
 
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    };
+  }, []);
+
+  const showSaved = () => {
+    setSaved(true);
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = setTimeout(() => setSaved(false), 1800);
+  };
+
+  const applyGeneralPatch = async (patch: Partial<AppConfig["general"]>) => {
+    if (savingGeneral) return;
+    const prev = draft;
+    const next: AppConfig = {
+      ...draft,
+      general: { ...draft.general, ...patch },
+    };
+    setDraft(next);
+    setSaveErr(null);
+    setSavingGeneral(true);
+    try {
+      await onSaveConfig(next);
+      showSaved();
+    } catch (e) {
+      setDraft(prev);
+      setSaveErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingGeneral(false);
+    }
+  };
+
   const handleSave = async () => {
     setSaveErr(null);
     try {
       await onSaveConfig(draft);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 1800);
+      showSaved();
     } catch (e) {
       setSaveErr(e instanceof Error ? e.message : String(e));
     }
@@ -241,82 +275,113 @@ export const SystemSettingsView: React.FC<Props> = ({
       await onSaveConfig(pendingImport.config);
       setDraft(pendingImport.config);
       setPendingImport(null);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 1800);
+      showSaved();
     } catch (err) {
       setSaveErr(err instanceof Error ? err.message : String(err));
     }
   };
 
+  const startupNeedsAdmin = (draft.general.launch_as_admin ?? false) && !isElevated;
+  const canToggleStartup = !(draft.general.launch_on_startup && startupNeedsAdmin);
+  const canToggleLaunchAsAdmin = draft.general.launch_on_startup && isElevated;
+  const canToggleStartMinimized = draft.general.launch_on_startup && !startupNeedsAdmin;
+
   return (
     <div className="space-y-4">
       {/* Sub-tab Navigation & Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          className="inline-flex flex-wrap items-center p-0.5 rounded-lg gap-0.5"
-          style={{
-            backgroundColor: "var(--sb-panel-2)",
-            border: "1px solid var(--sb-border)",
-          }}
-        >
-          {(
-            [
-              ["devices", t(lang, "硬件与设备", "Hardware & Devices"), Cpu],
-              ["preferences", t(lang, "偏好设置", "Preferences"), Shield],
-              ["updates", t(lang, "备份与更新", "Backup & Updates"), RefreshCw],
-            ] as const
-          ).map(([id, label, Icon]) => {
-            const active = subTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setSubTab(id)}
-                className="h-7 px-3 rounded-md text-[12px] font-medium cursor-pointer transition-colors inline-flex items-center gap-1.5"
-                style={
-                  active
-                    ? {
-                        backgroundColor: "var(--sb-panel)",
-                        color: "var(--sb-text)",
-                        border: "1px solid var(--sb-border-strong)",
-                        boxShadow: "inset 0 1px 0 var(--sb-specular)",
-                      }
-                    : { color: "var(--sb-text-2)", border: "1px solid transparent" }
-                }
-              >
-                <Icon
-                  className="w-3.5 h-3.5"
-                  style={{ color: active ? "var(--sb-accent)" : "var(--sb-muted)" }}
-                />
-                {label}
-              </button>
-            );
-          })}
-        </div>
-        <div className="flex items-center gap-2">
-          {dirty && !saved && (
-            <span className="text-[11px]" style={{ color: "var(--sb-warn)" }}>
-              {t(lang, "有未保存修改", "Unsaved")}
-            </span>
-          )}
-          <button onClick={handleExport} className="sb-btn-secondary">
-            <Download className="w-3.5 h-3.5" />
-            {t(lang, "导出", "Export")}
-          </button>
-          <label className="sb-btn-secondary cursor-pointer">
-            <Upload className="w-3.5 h-3.5" />
-            {t(lang, "导入", "Import")}
-            <input type="file" accept=".json" onChange={handleImport} className="hidden" />
-          </label>
-          <button
-            onClick={handleSave}
-            className={dirty || saved ? "sb-btn-primary" : "sb-btn-secondary"}
+      <div
+        className="sticky -top-5 z-20 -mx-6 px-6 pt-3 pb-2.5 backdrop-blur-md space-y-2"
+        style={{
+          backgroundColor: "color-mix(in srgb, var(--sb-bg) 88%, transparent)",
+          borderBottom: "1px solid var(--sb-border)",
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            className="inline-flex flex-wrap items-center p-0.5 rounded-lg gap-0.5"
+            style={{
+              backgroundColor: "var(--sb-panel-2)",
+              border: "1px solid var(--sb-border)",
+            }}
           >
-            {saved ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
-            {saved ? t(lang, "已保存", "Saved") : t(lang, "保存设置", "Save")}
-          </button>
+            {(
+              [
+                ["devices", t(lang, "硬件与设备", "Hardware & Devices"), Cpu],
+                ["preferences", t(lang, "偏好设置", "Preferences"), Shield],
+                ["updates", t(lang, "备份与更新", "Backup & Updates"), RefreshCw],
+              ] as const
+            ).map(([id, label, Icon]) => {
+              const active = subTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSubTab(id)}
+                  className="h-7 px-3 rounded-md text-[12px] font-medium cursor-pointer transition-colors inline-flex items-center gap-1.5"
+                  style={
+                    active
+                      ? {
+                          backgroundColor: "var(--sb-panel)",
+                          color: "var(--sb-text)",
+                          border: "1px solid var(--sb-border-strong)",
+                          boxShadow: "inset 0 1px 0 var(--sb-specular)",
+                        }
+                      : { color: "var(--sb-text-2)", border: "1px solid transparent" }
+                  }
+                >
+                  <Icon
+                    className="w-3.5 h-3.5"
+                    style={{ color: active ? "var(--sb-accent)" : "var(--sb-muted)" }}
+                  />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-2">
+            {savingGeneral && (
+              <span className="text-[11px] sb-muted">
+                {t(lang, "保存中...", "Saving...")}
+              </span>
+            )}
+            {dirty && !saved && !savingGeneral && (
+              <span className="text-[11px]" style={{ color: "var(--sb-warn)" }}>
+                {t(lang, "有未保存修改", "Unsaved")}
+              </span>
+            )}
+            <button onClick={handleExport} className="sb-btn-secondary">
+              <Download className="w-3.5 h-3.5" />
+              {t(lang, "导出", "Export")}
+            </button>
+            <label className="sb-btn-secondary cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              {t(lang, "导入", "Import")}
+              <input type="file" accept=".json" onChange={handleImport} className="hidden" />
+            </label>
+            <button
+              onClick={handleSave}
+              disabled={savingGeneral}
+              className={dirty || saved ? "sb-btn-primary" : "sb-btn-secondary"}
+            >
+              {saved ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+              {saved ? t(lang, "已保存", "Saved") : t(lang, "保存设置", "Save")}
+            </button>
+          </div>
         </div>
+        {saveErr && (
+          <div
+            role="alert"
+            className="rounded-md px-3 py-2 text-[12px]"
+            style={{
+              backgroundColor: "var(--sb-danger-soft)",
+              border: "1px solid var(--sb-danger-border)",
+              color: "var(--sb-danger)",
+            }}
+          >
+            {saveErr}
+          </div>
+        )}
       </div>
 
       {pendingImport && (
@@ -743,19 +808,6 @@ export const SystemSettingsView: React.FC<Props> = ({
           {t(lang, "偏好设置", "Preferences")}
         </div>
 
-        {saveErr && (
-          <div
-            className="mx-5 mt-4 rounded-md px-3 py-2 text-[12px]"
-            style={{
-              backgroundColor: "var(--sb-danger-soft)",
-              border: "1px solid var(--sb-danger-border)",
-              color: "var(--sb-danger)",
-            }}
-          >
-            {saveErr}
-          </div>
-        )}
-
         <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="md:col-span-2 sb-eyebrow pt-0.5">
             {t(lang, "外观与连接", "Appearance & Connection")}
@@ -771,9 +823,7 @@ export const SystemSettingsView: React.FC<Props> = ({
                 { value: "zh-CN", label: "简体中文" },
                 { value: "en-US", label: "English" },
               ]}
-              onChange={(val) =>
-                setDraft({ ...draft, general: { ...draft.general, language: val } })
-              }
+              onChange={(val) => void applyGeneralPatch({ language: val })}
             />
           </div>
 
@@ -788,9 +838,7 @@ export const SystemSettingsView: React.FC<Props> = ({
                 { value: "dark", label: t(lang, "深色 (Dark)", "Dark") },
                 { value: "light", label: t(lang, "浅色 (Light)", "Light") },
               ]}
-              onChange={(val) =>
-                setDraft({ ...draft, general: { ...draft.general, theme: val } })
-              }
+              onChange={(val) => void applyGeneralPatch({ theme: val })}
             />
           </div>
 
@@ -805,9 +853,7 @@ export const SystemSettingsView: React.FC<Props> = ({
                 { value: "C", label: "°C (Celsius)" },
                 { value: "F", label: "°F (Fahrenheit)" },
               ]}
-              onChange={(val) =>
-                setDraft({ ...draft, general: { ...draft.general, temp_unit: val } })
-              }
+              onChange={(val) => void applyGeneralPatch({ temp_unit: val })}
             />
           </div>
 
@@ -825,13 +871,7 @@ export const SystemSettingsView: React.FC<Props> = ({
                 { value: "BleOnly", label: t(lang, "仅蓝牙 BLE", "BLE Only") },
               ]}
               onChange={(val) =>
-                setDraft({
-                  ...draft,
-                  general: {
-                    ...draft.general,
-                    transport_preference: val as TransportPreference,
-                  },
-                })
+                void applyGeneralPatch({ transport_preference: val as TransportPreference })
               }
             />
           </div>
@@ -849,6 +889,12 @@ export const SystemSettingsView: React.FC<Props> = ({
                   general: { ...draft.general, lhm_url: e.target.value || null },
                 })
               }
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSave();
+                }
+              }}
               className="sb-input sb-mono !text-[12px]"
             />
           </label>
@@ -859,10 +905,7 @@ export const SystemSettingsView: React.FC<Props> = ({
           <div
             className="sb-inset h-11 px-3.5 flex items-center justify-between gap-3 cursor-pointer"
             onClick={() =>
-              setDraft({
-                ...draft,
-                general: { ...draft.general, close_to_tray: !draft.general.close_to_tray },
-              })
+              void applyGeneralPatch({ close_to_tray: !draft.general.close_to_tray })
             }
           >
             <span className="text-[12.5px]">
@@ -871,41 +914,41 @@ export const SystemSettingsView: React.FC<Props> = ({
             <div onClick={(e) => e.stopPropagation()} className="flex items-center">
               <Switch
                 checked={draft.general.close_to_tray}
-                onChange={(checked) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, close_to_tray: checked },
-                  })
-                }
+                disabled={savingGeneral}
+                onChange={(checked) => void applyGeneralPatch({ close_to_tray: checked })}
                 label={t(lang, "关闭窗口时最小化到系统托盘", "Minimize to tray on close")}
               />
             </div>
           </div>
 
           <div
-            className="sb-inset h-11 px-3.5 flex items-center justify-between gap-3 cursor-pointer"
-            onClick={() =>
-              setDraft({
-                ...draft,
-                general: {
-                  ...draft.general,
-                  launch_on_startup: !draft.general.launch_on_startup,
-                },
-              })
-            }
+            className={`sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 ${
+              canToggleStartup ? "cursor-pointer" : "opacity-70"
+            }`}
+            onClick={() => {
+              if (!canToggleStartup) return;
+              void applyGeneralPatch({ launch_on_startup: !draft.general.launch_on_startup });
+            }}
           >
-            <span className="text-[12.5px]">
-              {t(lang, "开机自动启动", "Launch at Windows startup")}
-            </span>
-            <div onClick={(e) => e.stopPropagation()} className="flex items-center">
+            <div className="min-w-0">
+              <span className="text-[12.5px] block">
+                {t(lang, "开机自动启动", "Launch at Windows startup")}
+              </span>
+              {draft.general.launch_on_startup && startupNeedsAdmin && (
+                <span className="text-[11px] sb-muted block mt-0.5">
+                  {t(
+                    lang,
+                    "已开启提权自启，请先以管理员身份重启后再关闭",
+                    "Elevated startup is active; restart as Administrator first to disable",
+                  )}
+                </span>
+              )}
+            </div>
+            <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
               <Switch
                 checked={draft.general.launch_on_startup}
-                onChange={(checked) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, launch_on_startup: checked },
-                  })
-                }
+                disabled={!canToggleStartup || savingGeneral}
+                onChange={(checked) => void applyGeneralPatch({ launch_on_startup: checked })}
                 label={t(lang, "开机自动启动", "Launch at Windows startup")}
               />
             </div>
@@ -913,18 +956,12 @@ export const SystemSettingsView: React.FC<Props> = ({
 
           <div
             className={`sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 ${
-              draft.general.launch_on_startup && isElevated
-                ? "cursor-pointer"
-                : "opacity-70"
+              canToggleLaunchAsAdmin ? "cursor-pointer" : "opacity-70"
             }`}
             onClick={() => {
-              if (!draft.general.launch_on_startup || !isElevated) return;
-              setDraft({
-                ...draft,
-                general: {
-                  ...draft.general,
-                  launch_as_admin: !(draft.general.launch_as_admin ?? false),
-                },
+              if (!canToggleLaunchAsAdmin) return;
+              void applyGeneralPatch({
+                launch_as_admin: !(draft.general.launch_as_admin ?? false),
               });
             }}
           >
@@ -940,8 +977,12 @@ export const SystemSettingsView: React.FC<Props> = ({
                 <span className="text-[11px] sb-muted block mt-0.5">
                   {t(
                     lang,
-                    "请先以管理员身份重启后开启",
-                    "Restart as Administrator first to enable",
+                    draft.general.launch_as_admin
+                      ? "请先以管理员身份重启后再修改"
+                      : "请先以管理员身份重启后开启",
+                    draft.general.launch_as_admin
+                      ? "Restart as Administrator first to change"
+                      : "Restart as Administrator first to enable",
                   )}
                 </span>
               )}
@@ -949,16 +990,8 @@ export const SystemSettingsView: React.FC<Props> = ({
             <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
               <Switch
                 checked={draft.general.launch_as_admin ?? false}
-                disabled={
-                  !draft.general.launch_on_startup ||
-                  (!isElevated && !(draft.general.launch_as_admin ?? false))
-                }
-                onChange={(checked) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, launch_as_admin: checked },
-                  })
-                }
+                disabled={!canToggleLaunchAsAdmin || savingGeneral}
+                onChange={(checked) => void applyGeneralPatch({ launch_as_admin: checked })}
                 label={t(
                   lang,
                   "开机时以管理员权限静默启动",
@@ -970,32 +1003,34 @@ export const SystemSettingsView: React.FC<Props> = ({
 
           <div
             className={`sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 ${
-              draft.general.launch_on_startup ? "cursor-pointer" : "opacity-70"
+              canToggleStartMinimized ? "cursor-pointer" : "opacity-70"
             }`}
             onClick={() => {
-              if (!draft.general.launch_on_startup) return;
-              setDraft({
-                ...draft,
-                general: {
-                  ...draft.general,
-                  start_minimized: !(draft.general.start_minimized ?? false),
-                },
+              if (!canToggleStartMinimized) return;
+              void applyGeneralPatch({
+                start_minimized: !(draft.general.start_minimized ?? false),
               });
             }}
           >
-            <span className="text-[12.5px]">
-              {t(lang, "开机自启时静默最小化到托盘", "Start minimized to tray on logon")}
-            </span>
+            <div className="min-w-0">
+              <span className="text-[12.5px] block">
+                {t(lang, "开机自启时静默最小化到托盘", "Start minimized to tray on logon")}
+              </span>
+              {draft.general.launch_on_startup && startupNeedsAdmin && (
+                <span className="text-[11px] sb-muted block mt-0.5">
+                  {t(
+                    lang,
+                    "已开启提权自启，请先以管理员身份重启后再修改",
+                    "Elevated startup is active; restart as Administrator first to change",
+                  )}
+                </span>
+              )}
+            </div>
             <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
               <Switch
                 checked={draft.general.start_minimized ?? false}
-                disabled={!draft.general.launch_on_startup}
-                onChange={(checked) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, start_minimized: checked },
-                  })
-                }
+                disabled={!canToggleStartMinimized || savingGeneral}
+                onChange={(checked) => void applyGeneralPatch({ start_minimized: checked })}
                 label={t(lang, "开机自启时静默最小化到托盘", "Start minimized to tray on logon")}
               />
             </div>
@@ -1004,13 +1039,7 @@ export const SystemSettingsView: React.FC<Props> = ({
           <div
             className="sb-inset h-11 px-3.5 flex items-center justify-between gap-3 cursor-pointer"
             onClick={() =>
-              setDraft({
-                ...draft,
-                general: {
-                  ...draft.general,
-                  sleep_fan_off: !(draft.general.sleep_fan_off ?? true),
-                },
-              })
+              void applyGeneralPatch({ sleep_fan_off: !(draft.general.sleep_fan_off ?? true) })
             }
           >
             <span className="text-[12.5px]">
@@ -1019,12 +1048,8 @@ export const SystemSettingsView: React.FC<Props> = ({
             <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
               <Switch
                 checked={draft.general.sleep_fan_off ?? true}
-                onChange={(checked) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, sleep_fan_off: checked },
-                  })
-                }
+                disabled={savingGeneral}
+                onChange={(checked) => void applyGeneralPatch({ sleep_fan_off: checked })}
                 label={t(lang, "系统休眠时自动停转风扇", "Stop fan on sleep")}
               />
             </div>
@@ -1033,12 +1058,8 @@ export const SystemSettingsView: React.FC<Props> = ({
           <div
             className="sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer"
             onClick={() =>
-              setDraft({
-                ...draft,
-                general: {
-                  ...draft.general,
-                  global_hotkeys_enabled: !(draft.general.global_hotkeys_enabled ?? true),
-                },
+              void applyGeneralPatch({
+                global_hotkeys_enabled: !(draft.general.global_hotkeys_enabled ?? true),
               })
             }
           >
@@ -1053,11 +1074,9 @@ export const SystemSettingsView: React.FC<Props> = ({
             <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
               <Switch
                 checked={draft.general.global_hotkeys_enabled ?? true}
+                disabled={savingGeneral}
                 onChange={(checked) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, global_hotkeys_enabled: checked },
-                  })
+                  void applyGeneralPatch({ global_hotkeys_enabled: checked })
                 }
                 label={t(lang, "全局快捷键切档", "Global hotkeys")}
               />
@@ -1067,12 +1086,8 @@ export const SystemSettingsView: React.FC<Props> = ({
           <div
             className="sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer"
             onClick={() =>
-              setDraft({
-                ...draft,
-                general: {
-                  ...draft.general,
-                  notify_on_rule_switch: !(draft.general.notify_on_rule_switch ?? true),
-                },
+              void applyGeneralPatch({
+                notify_on_rule_switch: !(draft.general.notify_on_rule_switch ?? true),
               })
             }
           >
@@ -1087,11 +1102,9 @@ export const SystemSettingsView: React.FC<Props> = ({
             <div onClick={(e) => e.stopPropagation()} className="flex items-center shrink-0">
               <Switch
                 checked={draft.general.notify_on_rule_switch ?? true}
+                disabled={savingGeneral}
                 onChange={(checked) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, notify_on_rule_switch: checked },
-                  })
+                  void applyGeneralPatch({ notify_on_rule_switch: checked })
                 }
                 label={t(lang, "规则命中弹窗提醒", "Rule switch toast")}
               />
@@ -1101,12 +1114,8 @@ export const SystemSettingsView: React.FC<Props> = ({
           <div
             className="sb-inset px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer"
             onClick={() =>
-              setDraft({
-                ...draft,
-                general: {
-                  ...draft.general,
-                  notify_sound_enabled: !(draft.general.notify_sound_enabled ?? false),
-                },
+              void applyGeneralPatch({
+                notify_sound_enabled: !(draft.general.notify_sound_enabled ?? false),
               })
             }
           >
@@ -1127,11 +1136,9 @@ export const SystemSettingsView: React.FC<Props> = ({
               </button>
               <Switch
                 checked={draft.general.notify_sound_enabled ?? false}
+                disabled={savingGeneral}
                 onChange={(checked) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, notify_sound_enabled: checked },
-                  })
+                  void applyGeneralPatch({ notify_sound_enabled: checked })
                 }
                 label={t(lang, "切档轻柔提示音", "Switch sound chime")}
               />
@@ -1142,12 +1149,8 @@ export const SystemSettingsView: React.FC<Props> = ({
             <div
               className="sb-inset px-3.5 py-2.5 md:col-span-2 flex flex-wrap items-center justify-between gap-3 cursor-pointer"
               onClick={() =>
-                setDraft({
-                  ...draft,
-                  general: {
-                    ...draft.general,
-                    show_mini_widget_on_startup: !(draft.general.show_mini_widget_on_startup ?? false),
-                  },
+                void applyGeneralPatch({
+                  show_mini_widget_on_startup: !(draft.general.show_mini_widget_on_startup ?? false),
                 })
               }
             >
@@ -1168,11 +1171,9 @@ export const SystemSettingsView: React.FC<Props> = ({
                 </button>
                 <Switch
                   checked={draft.general.show_mini_widget_on_startup ?? false}
+                  disabled={savingGeneral}
                   onChange={(checked) =>
-                    setDraft({
-                      ...draft,
-                      general: { ...draft.general, show_mini_widget_on_startup: checked },
-                    })
+                    void applyGeneralPatch({ show_mini_widget_on_startup: checked })
                   }
                   label={t(lang, "启动时显示悬浮窗", "Show widget on startup")}
                 />

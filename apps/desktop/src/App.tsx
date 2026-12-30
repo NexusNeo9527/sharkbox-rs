@@ -465,7 +465,7 @@ export function App() {
                 </span>
               </div>
               <div className="sb-mono text-[10px] sb-muted leading-tight mt-0.5">
-                v{updateResult?.current_version ?? "0.2.7"} · {t(lang, "温控中心", "Thermal Hub")}
+                v{updateResult?.current_version ?? "0.2.8"} · {t(lang, "温控中心", "Thermal Hub")}
               </div>
             </div>
           </div>

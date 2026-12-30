@@ -5,6 +5,13 @@ All notable changes to **SharkBox RS** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.8] - 2026-12-30
+
+### Fixed & Improved
+- **Reliable minimized logon startup (Task Scheduler XML)**: elevated logon tasks are now registered via UTF-16LE Task Scheduler XML with explicit `<Command>` and `<Arguments>--minimized</Arguments>`, disabling restrictive battery and 72-hour execution limits (`DisallowStartIfOnBatteries=false`, `StopIfGoingOnBatteries=false`, `ExecutionTimeLimit=PT0S`), with proper OEM/ACP (GBK) error decoding, guarded task deletion, and automatic startup entry self-healing.
+- **Instant Preference saving & sticky toolbar**: toggles and dropdowns in System Settings -> Preferences now save immediately with optimistic rollback on error, a sticky top toolbar and alert banner keep save status/errors visible while scrolling, and startup switches clearly indicate when Administrator privileges are required.
+- **Silent duplicate `--minimized` handoff**: launching a duplicate instance with `--minimized` no longer pops open an already-running main window.
+
 ## [0.2.7] - 2026-12-28
 
 ### Added
@@ -116,6 +123,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RGB lighting controls, LCD power toggle, periodic telemetry push (`0x07 IssueSystemInfo`), system tray integration, and local Axum REST API (`127.0.0.1:28920`).
 - Bilingual UI (`zh-CN` / `en-US`) with Dark & Light themes.
 
+[0.2.8]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.8
 [0.2.7]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.7
 [0.2.6]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.6
 [0.2.5]: https://github.com/NexusNeo9527/sharkbox-rs/releases/tag/v0.2.5
